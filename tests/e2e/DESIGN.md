@@ -109,7 +109,12 @@ tmpfs: [/run, /run/lock, /tmp]
 environment: { container: docker }
 ```
 
-No `--privileged`, no `cgroup: host`. The suite checks the engine version,
+No `--privileged`, no `cgroup: host`.
+
+All compose invocations pin the file and project directory
+(`docker compose -f <suite>/compose.yaml --project-directory <suite>`), so a
+`COMPOSE_FILE` / `COMPOSE_PROJECT_NAME` in the developer's environment can't
+redirect them to another project. The suite checks the engine version,
 cgroup version and `vm.max_map_count >= 262144` (needed by OpenSearch and the
 data node) up front and fails with a clear message.
 
@@ -199,9 +204,11 @@ A VM lane is only added if one of these causes real problems.
 
 ## Open risks / first steps
 
-1. **`writable-cgroups=true` is unverified** — known only from the Docker
-   28.0.0 release notes and moby#48828. First spike: boot one Debian and one
-   Alma container with it.
+1. ~~**`writable-cgroups=true` is unverified**~~ — **verified** on
+   2026-12-07 with Docker Engine 29.10.1 / Compose v5.8.1 (cgroup v2):
+   Debian 12 and Alma 9 boot to `running`, transient units get their own
+   cgroup, and containers stop cleanly with exit code 0.
+   `check-systemd-boot.sh` re-runs these checks on any host.
 2. **S8 deb likely fails:** `graylog-enterprise` declares
    `Conflicts: graylog-server` but no `Replaces: graylog-server`, while both
    ship `/etc/graylog/server/server.conf` and `log4j2.xml`. Fix in a

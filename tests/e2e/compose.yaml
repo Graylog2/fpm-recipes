@@ -1,0 +1,27 @@
+# Systemd "host" containers for the OS package end-to-end tests.
+# Requires Docker Engine >= 28 on a cgroup v2 host (writable-cgroups).
+# See DESIGN.md.
+
+x-systemd: &systemd
+  cgroup: private
+  security_opt:
+    - writable-cgroups=true
+  stop_signal: SIGRTMIN+3
+  stop_grace_period: 30s
+  tmpfs:
+    - /run
+    - /run/lock
+    - /tmp
+  environment:
+    container: docker
+
+services:
+  debian12:
+    <<: *systemd
+    build: images/debian12
+    profiles: [debian12]
+
+  alma9:
+    <<: *systemd
+    build: images/alma9
+    profiles: [alma9]
