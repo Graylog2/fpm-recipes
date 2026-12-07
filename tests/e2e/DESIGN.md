@@ -181,7 +181,10 @@ Options: `--os` (env `E2E_OS`), `--pkg-dir` (env `E2E_PKG_DIR`, default
 `target/`), `--keep` (keep containers of failed scenarios),
 `--artifacts-dir` (default `tests/e2e/artifacts/`). A scenario is a test
 class marked `incremental`; its methods are ordered steps against one
-class-scoped cell, and steps after a failure are xfailed. Scenarios whose
+class-scoped cell. Steps marked `action` change the system (install, start,
+upgrade, remove); a failed action xfails the remaining steps, a skipped one
+skips them. Inspection steps don't block, so one run reports every
+regression. Scenarios whose
 package isn't in `--pkg-dir` are skipped.
 
 Local parallelism via `pytest-xdist -n N`. A server cell needs roughly 4 GB

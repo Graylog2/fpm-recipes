@@ -27,10 +27,14 @@ def pytest_addoption(parser):
 # --- Scenario steps ---------------------------------------------------------
 #
 # A scenario is a test class marked "incremental". Its test methods are steps
-# that run in order against one class-scoped cell. After a failed step the
-# remaining steps are xfailed, because they depend on the failed one.
+# that run in order against one class-scoped cell. Steps marked "action"
+# change the system (install, start, upgrade, remove, ...). When an action
+# fails, the remaining steps are xfailed because they depend on it; when an
+# action skips (e.g. no release to upgrade from), they are skipped too.
+# Other steps only inspect the system, so their failures don't block later
+# steps and one run reports all regressions.
 
-_failed_steps = {}
+_blocked = {}  # scenario key -> ("xfail" | "skip", reason)
 
 
 def _scenario_key(item):
@@ -42,19 +46,27 @@ def _scenario_key(item):
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
-    if "incremental" not in item.keywords or not report.failed:
+    if "incremental" not in item.keywords:
         return
-    _failed_steps.setdefault(_scenario_key(item), item.originalname or item.name)
-    cell = item.funcargs.get("cell")
-    if isinstance(cell, Cell):
-        cell.failed = True
+    step = item.originalname or item.name
+    if report.failed:
+        cell = item.funcargs.get("cell")
+        if isinstance(cell, Cell):
+            cell.failed = True
+        # A failing fixture setup blocks the rest like a failed action.
+        if "action" in item.keywords or report.when == "setup":
+            _blocked.setdefault(_scenario_key(item), ("xfail", f"previous action failed: {step}"))
+    elif report.skipped and "action" in item.keywords and call.when == "call":
+        reason = call.excinfo.value.msg if call.excinfo else "skipped"
+        _blocked.setdefault(_scenario_key(item), ("skip", f"{step} skipped: {reason}"))
 
 
 def pytest_runtest_setup(item):
     if "incremental" in item.keywords:
-        failed = _failed_steps.get(_scenario_key(item))
-        if failed is not None:
-            pytest.xfail(f"previous step failed: {failed}")
+        blocked = _blocked.get(_scenario_key(item))
+        if blocked is not None:
+            kind, reason = blocked
+            (pytest.xfail if kind == "xfail" else pytest.skip)(reason)
 
 
 # --- Fixtures ---------------------------------------------------------------

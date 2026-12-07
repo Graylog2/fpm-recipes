@@ -18,5 +18,6 @@ package = false
 # Keep the steps of one scenario class on the same xdist worker.
 addopts = "-ra --dist loadscope"
 markers = [
-    "incremental: steps of a scenario; later steps are xfailed after a failure",
+    "incremental: steps of a scenario, run in order against one cell",
+    "action: a scenario step that changes the system; its failure blocks later steps",
 ]

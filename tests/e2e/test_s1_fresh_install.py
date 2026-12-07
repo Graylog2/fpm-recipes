@@ -82,6 +82,7 @@ def assert_mode(host, path, mode, user, group):
 @pytest.mark.parametrize("package", ["graylog-server", "graylog-enterprise"], scope="class")
 class TestFreshInstall:
 
+    @pytest.mark.action
     def test_install(self, pm, package_file, state):
         result = pm.install(package_file.container_path)
         state["install_output"] = result.stdout + result.stderr
@@ -123,6 +124,7 @@ class TestFreshInstall:
             pytest.skip(f"{APPARMOR_ABI} missing, the profile is only deployed with AppArmor 4")
         assert_mode(host, APPARMOR_PROFILE, 0o644, "root", "root")
 
+    @pytest.mark.action
     def test_configure_and_start(self, cell, host, state):
         graylog.configure_server(cell, elasticsearch_hosts="http://opensearch:9200")
         # The edit is in place, the restricted permissions must be unchanged.
@@ -142,6 +144,7 @@ class TestFreshInstall:
         pid = run(host, f"systemctl show -p MainPID --value {UNIT}").stdout.strip()
         assert host.file(f"/proc/{pid}").user == USER
 
+    @pytest.mark.action
     def test_ingest_message(self, cell, state):
         api = state["api"]
         state["input_id"] = api.create_gelf_tcp_input()
@@ -165,6 +168,7 @@ class TestFreshInstall:
                   and not any(a.search(e) for a in ALLOWED_ERRORS)]
         assert errors == [], f"{len(errors)} unexpected ERROR entries in server.log:\n" + "\n".join(errors)
 
+    @pytest.mark.action
     def test_remove(self, pm, host, package_file, os_config, state):
         pm.remove(package_file.name)
         assert pm.installed_version(package_file.name) is None
@@ -172,7 +176,7 @@ class TestFreshInstall:
 
         # Data, node-id and the service user survive a removal.
         assert host.file(f"{DATA_DIR}/journal").is_directory
-        assert host.file(NODE_ID).content_string.strip() == state["node_id"]
+        assert host.file(NODE_ID).content_string.strip() == state.get("node_id"), "node-id changed"
         assert host.user(USER).exists
 
         # The modified config survives too (RPM renames it to .rpmsave).
@@ -180,6 +184,7 @@ class TestFreshInstall:
         assert "opensearch:9200" in host.file(conf).content_string
         assert not host.file(conf).mode & 0o007, f"{conf} is world-accessible"
 
+    @pytest.mark.action
     def test_purge(self, pm, host, package_file, os_config):
         if os_config.family != "deb":
             pytest.skip("RPM has no purge")
