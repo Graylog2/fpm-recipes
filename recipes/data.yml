@@ -16,8 +16,8 @@
 default:
   version_major: '7.3'
   version: 7.3.0
-  suffix: -alpha.1
-  revision: 2.alpha.1
+  suffix: -alpha.2
+  revision: 3.alpha.2
   homepage: https://www.graylog.org/
   maintainer: Graylog, Inc. <packages@graylog.com>
   vendor: graylog
@@ -25,27 +25,27 @@ default:
 
 graylog-server:
   source: https://packages.graylog2.org/releases/graylog/graylog-#{version}#{suffix}.tgz
-  sha256: 7cbfa274d6bffcab06516ec5b5868cdda19ed1650f4785b23358f025e3368f29
+  sha256: a6faf4532e51d9326e5e80fa1ee4f8b1dde1094fb2220803b35d05037ea977a3
   source_amd64: https://packages.graylog2.org/releases/graylog/graylog-#{version}#{suffix}-linux-x64.tgz
-  sha256_amd64: f839d5d1f5698389a2bdbfca15116f1e5a8d47770ef30698583266a8ee1000eb
+  sha256_amd64: 9b022b18171fa4234d16195dd14f9bcdcb85c837116091916ada1051714ec1a2
   source_arm64: https://packages.graylog2.org/releases/graylog/graylog-#{version}#{suffix}-linux-aarch64.tgz
-  sha256_arm64: 16f11849b05de042939fb1881704d6dc8ad2ca794b47d9ce59c662a92a31e1c4
+  sha256_arm64: fecd3ec6113a2d09530b78f6c1500d411a2a02e8990d3a8c6a48f7da331b6821
 
 graylog-enterprise:
   source: https://packages.graylog2.org/releases/graylog-enterprise/graylog-enterprise-#{version}#{suffix}.tgz
-  sha256: f74e94e7af329047ef21fd4408e6b212aed187467d559c1a18d1f605b260c156
+  sha256: 90817bacc97181204dd17ca7aef52c35c1035e278b5c13c5f98a403b8fb26f61
   source_amd64: https://packages.graylog2.org/releases/graylog-enterprise/graylog-enterprise-#{version}#{suffix}-linux-x64.tgz
-  sha256_amd64: d4ae08fbfecb3da93f789872dbb8528835f1feef2a7aee2c4c7b75ebb56940af
+  sha256_amd64: 400b2852d66268b5985a45f9cfc04337395736efed80ad64b487802df77159e8
   source_arm64: https://packages.graylog2.org/releases/graylog-enterprise/graylog-enterprise-#{version}#{suffix}-linux-aarch64.tgz
-  sha256_arm64: 6f8f215951831bdfdc91af734c917592760267d260f4e1e8961b3ecd6dd8731c
+  sha256_arm64: 99271cf2a770f729f0476262aa5001c63919023f3855a21a50846be2806fe2ef
 
 graylog-datanode:
   source: https://packages.graylog2.org/releases/graylog-datanode/graylog-datanode-#{version}#{suffix}.tgz
-  sha256: 6042b73c76ead0c2750e445a32c1d35dd17bfdeb5dde4fd56e0b922e8ea45591
+  sha256: 54a6c80a624fbb3b5d4e7cb036a35378939dca4006afccf07a079b6a89c33dec
   source_amd64: https://packages.graylog2.org/releases/graylog-datanode/graylog-datanode-#{version}#{suffix}-linux-x64.tgz
-  sha256_amd64: 363a0096de55e5170a2067a0ec122bda25e0eb98e437540c714b594c531020c4
+  sha256_amd64: 03e31a52d36d4e94aa979d52b33891b50f5596297da947970d890a4995bdfefa
   source_arm64: https://packages.graylog2.org/releases/graylog-datanode/graylog-datanode-#{version}#{suffix}-linux-aarch64.tgz
-  sha256_arm64: b47c2b4bce24aa65494c1cdbc5b17ad327e49a6638e3ecf1b7e18af2beb88fa2
+  sha256_arm64: 77cd9da9c521086dd29c9fbda7367581a87e4e8472d5046e256945dda599825c
 
 graylog-sidecar:
   source_amd64: https://packages.graylog2.org/releases/graylog-collector-sidecar/#{version}#{suffix}/graylog-sidecar-#{version}#{suffix}.tar.gz
