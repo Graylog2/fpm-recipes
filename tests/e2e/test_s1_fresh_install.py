@@ -21,10 +21,37 @@ APPARMOR_ABI = "/etc/apparmor.d/abi/4.0"
 APPARMOR_PROFILE = "/etc/apparmor.d/graylog-headless-shell"
 
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-# Log lines from the packaged log4j2.xml: "<timestamp> ERROR [Logger] message"
-ERROR_LINE_RE = re.compile(r"^\S+ (ERROR|FATAL) ", re.MULTILINE)
-# ERROR lines that are expected in a test environment.
-ALLOWED_ERRORS = []
+# Log entries from the packaged log4j2.xml start with
+# "<timestamp> <LEVEL> [Logger] message"; stack traces follow on extra lines.
+ENTRY_START_RE = re.compile(r"^\S+ (TRACE|DEBUG|INFO|WARN|ERROR|FATAL) ")
+# Errors that are expected in the test environment and unrelated to packaging.
+# Each pattern is matched against the whole entry including its stack trace.
+ALLOWED_ERRORS = [
+    # graylog-enterprise runs without a license.
+    re.compile(r"\[(AuditLogger|MongoAuditLogPeriodical)\] .*no valid license"),
+    # Graylog startup race: the field type poller (1s interval) queries an
+    # index set whose first index is still being allocated. Seen with
+    # graylog-server and graylog-enterprise 7.3.0-alpha.2.
+    re.compile(r"\[IndexFieldTypePollerPeriodical\] Uncaught exception in Periodical\n"
+               r"(.*\n)*Caused by: .*all shards failed"),
+]
+
+
+def log_entries(text):
+    """Splits a server.log into entries (first line plus continuation lines)."""
+    entries = []
+    for line in text.splitlines():
+        if ENTRY_START_RE.match(line) or not entries:
+            entries.append(line)
+        else:
+            entries[-1] += "\n" + line
+    return entries
+
+
+def summarize(entry):
+    """First line and "Caused by" lines of a log entry."""
+    lines = entry.splitlines()
+    return "\n".join([lines[0], *(f"    {l}" for l in lines[1:] if l.startswith("Caused by:"))])
 
 
 @pytest.fixture(scope="class")
@@ -133,9 +160,10 @@ class TestFreshInstall:
 
     def test_no_errors_in_server_log(self, host):
         log = host.file(f"{LOG_DIR}/server.log").content_string
-        errors = [line for line in log.splitlines()
-                  if ERROR_LINE_RE.match(line) and not any(a in line for a in ALLOWED_ERRORS)]
-        assert errors == [], "ERROR lines in server.log:\n" + "\n".join(errors)
+        errors = [summarize(e) for e in log_entries(log)
+                  if ENTRY_START_RE.match(e).group(1) in ("ERROR", "FATAL")
+                  and not any(a.search(e) for a in ALLOWED_ERRORS)]
+        assert errors == [], f"{len(errors)} unexpected ERROR entries in server.log:\n" + "\n".join(errors)
 
     def test_remove(self, pm, host, package_file, os_config, state):
         pm.remove(package_file.name)
