@@ -5,3 +5,8 @@ tmp-build/
 tmp-dest/
 /packages
 /target
+/tests/e2e/artifacts/
+/tests/e2e/.venv/
+.pytest_cache/
+__pycache__/
+/.worktrees/

@@ -1,0 +1,199 @@
+"""Configuring and talking to a Graylog server installed from a package."""
+
+import hashlib
+import json
+import re
+import secrets
+import socket
+import uuid
+
+import requests
+
+from .cell import wait_until
+
+SERVER_CONF = "/etc/graylog/server/server.conf"
+API_PORT = 9000
+GELF_PORT = 12201
+
+ADMIN_USER = "admin"
+ADMIN_PASSWORD = "e2e-admin-password"
+
+
+def set_option(text, key, value):
+    """Sets `key = value` in a Graylog config file.
+
+    Replaces the first line that sets the key, commented out or not, and
+    appends the option if there is none. This is what a person editing the
+    file would do, so the conffile handling of the packages sees a realistic
+    modification.
+    """
+    pattern = re.compile(rf"^[ \t]*#?[ \t]*{re.escape(key)}[ \t]*=.*$", re.MULTILINE)
+    line = f"{key} = {value}"
+    text, count = pattern.subn(lambda _: line, text, count=1)
+    if count == 0:
+        text = text.rstrip("\n") + f"\n{line}\n"
+    return text
+
+
+def configure_server(cell, service="graylog", **options):
+    """Edits server.conf in place with the settings needed to run the server."""
+    settings = {
+        "password_secret": secrets.token_urlsafe(72),
+        "root_password_sha2": hashlib.sha256(ADMIN_PASSWORD.encode()).hexdigest(),
+        "http_bind_address": f"0.0.0.0:{API_PORT}",
+        "mongodb_uri": "mongodb://mongodb:27017/graylog",
+        **options,
+    }
+    text = cell.read_file(service, SERVER_CONF)
+    for key, value in settings.items():
+        text = set_option(text, key, value)
+    cell.write_file(service, SERVER_CONF, text)
+    return settings
+
+
+class Api:
+    def __init__(self, base_url):
+        self.base_url = base_url.rstrip("/") + "/api"
+        self.session = requests.Session()
+        # Talk to the published port directly, never through HTTP_PROXY etc.
+        self.session.trust_env = False
+        self.session.auth = (ADMIN_USER, ADMIN_PASSWORD)
+        self.session.headers.update({"X-Requested-By": "e2e-tests", "Accept": "application/json"})
+
+    def get(self, path, **kwargs):
+        resp = self.session.get(self.base_url + path, timeout=30, **kwargs)
+        resp.raise_for_status()
+        return resp
+
+    def post(self, path, body, **kwargs):
+        resp = self.session.post(self.base_url + path, json=body, timeout=30, **kwargs)
+        resp.raise_for_status()
+        return resp
+
+    def put(self, path, **kwargs):
+        resp = self.session.put(self.base_url + path, timeout=30, **kwargs)
+        resp.raise_for_status()
+        return resp
+
+    def wait_alive(self, timeout=300, check=None, diagnostics=None):
+        """Waits until lbstatus is ALIVE.
+
+        `check` is called on every poll and should raise if waiting is
+        pointless (e.g. the service keeps crashing). `diagnostics` returns
+        text that is added to the error on failure.
+        """
+        def alive():
+            if check:
+                check()
+            # lbstatus is text/plain only; the session's JSON Accept header
+            # would get "406 Not Acceptable".
+            resp = self.session.get(self.base_url + "/system/lbstatus", timeout=5,
+                                    headers={"Accept": "text/plain"})
+            if resp.status_code == 200 and "ALIVE" in resp.text:
+                return True
+            # Raising makes the reason show up in the timeout error.
+            raise RuntimeError(f"lbstatus: HTTP {resp.status_code} {resp.text.strip()[:200]!r}")
+
+        try:
+            wait_until(alive, timeout, interval=3, message="Graylog lbstatus ALIVE",
+                       fatal=(ServiceFailed,))
+        except (TimeoutError, ServiceFailed) as e:
+            if diagnostics:
+                raise type(e)(f"{e}\n{diagnostics()}") from None
+            raise
+
+    def create_gelf_tcp_input(self):
+        """Creates and starts a global GELF TCP input; returns its id."""
+        body = {
+            "title": "e2e GELF TCP",
+            "type": "org.graylog2.inputs.gelf.tcp.GELFTCPInput",
+            "global": True,
+            "configuration": {
+                "bind_address": "0.0.0.0",
+                "port": GELF_PORT,
+                "recv_buffer_size": 1048576,
+                "number_worker_threads": 2,
+                "tls_enable": False,
+                "use_null_delimiter": True,
+                "max_message_size": 2097152,
+                "tcp_keepalive": False,
+            },
+        }
+        input_id = self.post("/system/inputs", body).json()["id"]
+
+        def state():
+            states = self.get("/system/inputstates").json()["states"]
+            return next((s["state"] for s in states if s["id"] == input_id), None)
+
+        message = f"input {input_id} RUNNING"
+        try:
+            # Global inputs created via the API launch on their own. Starting
+            # one explicitly as well launches it twice ("Address already in use").
+            wait_until(lambda: state() == "RUNNING", 15, interval=1, message=message)
+        except TimeoutError:
+            # Only start it if it isn't on its way up (e.g. created in setup mode).
+            if state() not in ("STARTING", "RUNNING"):
+                self.put(f"/system/inputstates/{input_id}")
+            wait_until(lambda: state() == "RUNNING", 60, message=message)
+        return input_id
+
+    def input_exists(self, input_id):
+        resp = self.session.get(f"{self.base_url}/system/inputs/{input_id}", timeout=30)
+        return resp.status_code == 200
+
+    def find_message(self, field, value, timeout=120):
+        """Waits until a message with `field:value` is searchable."""
+        body = {
+            "query_string": {"type": "elasticsearch", "query_string": f'{field}:"{value}"'},
+            "timerange": {"type": "relative", "range": 86400},
+            "fields_in_order": ["timestamp", "source", "message", field],
+        }
+
+        def found():
+            resp = self.session.post(self.base_url + "/views/search/messages", json=body,
+                                     headers={"Accept": "text/csv"}, timeout=30)
+            resp.raise_for_status()
+            return value in resp.text
+
+        wait_until(found, timeout, interval=3, message=f"message with {field}={value}")
+
+
+class ServiceFailed(AssertionError):
+    pass
+
+
+def check_unit_healthy(host, unit, max_restarts=1):
+    """Raises ServiceFailed if `unit` has failed or keeps restarting."""
+    props = dict(line.split("=", 1) for line in host.run(
+        f"systemctl show -p ActiveState -p SubState -p NRestarts {unit}").stdout.split())
+    if props.get("ActiveState") == "failed" or int(props.get("NRestarts", 0)) > max_restarts:
+        raise ServiceFailed(f"{unit} is not healthy: {props}")
+
+
+def unit_diagnostics(host, unit, log_file):
+    """Status, journal and log tail of a unit, for error messages."""
+    parts = []
+    for title, cmd in (
+        ("systemctl status", f"systemctl status --no-pager -n 0 {unit}"),
+        ("journal", f"journalctl --no-pager -n 30 -u {unit}"),
+        (log_file, f"tail -n 60 {log_file}"),
+    ):
+        result = host.run(cmd)
+        parts.append(f"--- {title} ---\n{(result.stdout + result.stderr).rstrip()}")
+    return "\n".join(parts)
+
+
+def send_gelf_tcp(address, port, field, value):
+    """Sends one GELF message with an additional field `_<field>`."""
+    message = {
+        "version": "1.1",
+        "host": "e2e-tests",
+        "short_message": f"e2e test message {value}",
+        f"_{field}": value,
+    }
+    with socket.create_connection((address, port), timeout=10) as sock:
+        sock.sendall(json.dumps(message).encode() + b"\0")
+
+
+def new_marker():
+    return uuid.uuid4().hex

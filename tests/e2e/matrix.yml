@@ -1,0 +1,18 @@
+# Test matrix for the OS package end-to-end tests. See DESIGN.md.
+
+# Operating systems with a systemd image in images/<name>.
+os:
+  ubuntu2204: { family: deb }
+  ubuntu2404: { family: deb }
+  debian12:   { family: deb }
+  alma9:      { family: rpm }
+
+# Settings per Graylog line (major.minor of the package under test).
+lines:
+  "7.3":
+    # Pinned backend versions, the newest supported by this line.
+    mongodb: "7.0"
+    opensearch: "2.19.3"
+    # Lines to upgrade from. The latest release of each line is resolved from
+    # the public repository at runtime. Use "<line>: <version>" to pin.
+    upgrade_from: ["7.2", "7.3"]

@@ -161,19 +161,28 @@ but systemd not PID 1). The test detects and labels which case applies.
 ```
 tests/e2e/
   DESIGN.md
-  pyproject.toml      # uv-managed, scoped to the suite
+  pyproject.toml, uv.lock   # uv-managed, scoped to the suite
   matrix.yml
   compose.yaml
+  check-systemd-boot.sh     # verifies a host can run the systemd images
   images/<os>/Dockerfile
+  harness/                  # cell (compose), packages, graylog API, preflight
   conftest.py
-  test_*.py
+  test_s<N>_*.py
 ```
 
 pytest + pytest-testinfra (Docker backend). Entrypoint:
 
 ```
-uv run pytest tests/e2e --os ubuntu2404 --pkg-dir target/
+uv run --project tests/e2e pytest tests/e2e --os ubuntu2404 --pkg-dir target/
 ```
+
+Options: `--os` (env `E2E_OS`), `--pkg-dir` (env `E2E_PKG_DIR`, default
+`target/`), `--keep` (keep containers of failed scenarios),
+`--artifacts-dir` (default `tests/e2e/artifacts/`). A scenario is a test
+class marked `incremental`; its methods are ordered steps against one
+class-scoped cell, and steps after a failure are xfailed. Scenarios whose
+package isn't in `--pkg-dir` are skipped.
 
 Local parallelism via `pytest-xdist -n N`. A server cell needs roughly 4 GB
 RAM.

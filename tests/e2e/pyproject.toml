@@ -1,0 +1,22 @@
+[project]
+name = "graylog-package-e2e"
+version = "0"
+description = "End-to-end tests for the Graylog OS packages"
+requires-python = ">=3.11"
+dependencies = [
+    "pytest>=8.3",
+    "pytest-testinfra>=10.1",
+    "pytest-xdist>=3.6",
+    "pyyaml>=6.0",
+    "requests>=2.32",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+# Keep the steps of one scenario class on the same xdist worker.
+addopts = "-ra --dist loadscope"
+markers = [
+    "incremental: steps of a scenario; later steps are xfailed after a failure",
+]
