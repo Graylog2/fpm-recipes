@@ -71,6 +71,33 @@ class PackageManager:
 class Apt(PackageManager):
     family = "deb"
 
+    # Unattended upgrades keep a modified conffile, like most automation does.
+    KEEP_CONFFILES = "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+
+    def install_https_prerequisites(self):
+        # What a customer following the docs has (via wget/curl), but the
+        # minimal images don't.
+        self.install("ca-certificates")
+
+    def refresh(self):
+        """Fetches the package lists, e.g. after adding a repository."""
+        return run(self.host, "apt-get update -q")
+
+    def install_version(self, name, version):
+        return self.install(f"{name}={version}")
+
+    def upgrade_from_file(self, path):
+        run(self.host, "apt-get update -q")
+        return run(self.host, f"apt-get install -y -q {self.KEEP_CONFFILES} {path} </dev/null")
+
+    def available_versions(self, name):
+        """All versions of `name` in the configured repositories."""
+        out = self.host.run(f"apt-cache madison {name}").stdout
+        return sorted({cols[1].strip() for cols in (l.split("|") for l in out.splitlines()) if len(cols) >= 2})
+
+    def version_lt(self, a, b):
+        return self.host.run(f"dpkg --compare-versions '{a}' lt '{b}'").rc == 0
+
     def install(self, *targets):
         run(self.host, "apt-get update -q")
         return run(self.host, f"apt-get install -y -q {' '.join(targets)} </dev/null")
@@ -95,6 +122,27 @@ class Apt(PackageManager):
 class Dnf(PackageManager):
     family = "rpm"
 
+    def install_https_prerequisites(self):
+        pass  # ca-certificates are part of the base image
+
+    def refresh(self):
+        return run(self.host, "dnf makecache -q")
+
+    def install_version(self, name, version):
+        return self.install(f"{name}-{version}")
+
+    def upgrade_from_file(self, path):
+        # Modified %config(noreplace) files are kept, the new one is .rpmnew.
+        return self.install(path)
+
+    def available_versions(self, name):
+        out = self.host.run(f"dnf repoquery -q --showduplicates --qf '%{{version}}-%{{release}}' {name}").stdout
+        return sorted({l.strip() for l in out.splitlines() if l.strip()})
+
+    def version_lt(self, a, b):
+        out = run(self.host, f"""rpm --eval '%{{lua: print(rpm.vercmp("{a}", "{b}"))}}'""").stdout
+        return out.strip() == "-1"
+
     def install(self, *targets):
         return run(self.host, f"dnf install -y -q {' '.join(targets)}")
 
@@ -110,3 +158,12 @@ class Dnf(PackageManager):
 
     def log_files(self):
         return ["/var/log/dnf.log", "/var/log/dnf.rpm.log"]
+
+
+def newest_older_version(pm, name, than):
+    """The newest version of `name` in the repositories that is older than `than`."""
+    newest = None
+    for version in pm.available_versions(name):
+        if pm.version_lt(version, than) and (newest is None or pm.version_lt(newest, version)):
+            newest = version
+    return newest

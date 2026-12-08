@@ -14,11 +14,21 @@ class OsConfig:
 
 
 @dataclass(frozen=True)
+class UpgradeFrom:
+    line: str
+    version: str | None = None  # None: latest release of the line
+
+    @property
+    def id(self):
+        return f"from-{self.line}" + (f"-{self.version}" if self.version else "")
+
+
+@dataclass(frozen=True)
 class LineConfig:
     line: str
     mongodb: str
     opensearch: str
-    upgrade_from: tuple
+    upgrade_from: tuple  # of UpgradeFrom
 
 
 def _load():
@@ -42,5 +52,13 @@ def line_config(line):
         line=line,
         mongodb=str(entry["mongodb"]),
         opensearch=str(entry["opensearch"]),
-        upgrade_from=tuple(entry.get("upgrade_from", ())),
+        upgrade_from=tuple(_upgrade_from(e) for e in entry.get("upgrade_from", ())),
     )
+
+
+def _upgrade_from(entry):
+    """`"7.2"` means the latest 7.2 release, `{"7.2": "7.2.1-1"}` pins one."""
+    if isinstance(entry, dict):
+        ((line, version),) = entry.items()
+        return UpgradeFrom(line=str(line), version=str(version))
+    return UpgradeFrom(line=str(entry))

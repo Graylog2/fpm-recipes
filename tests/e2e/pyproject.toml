@@ -6,7 +6,6 @@ requires-python = ">=3.11"
 dependencies = [
     "pytest>=8.3",
     "pytest-testinfra>=10.1",
-    "pytest-xdist>=3.6",
     "pyyaml>=6.0",
     "requests>=2.32",
 ]
@@ -15,8 +14,8 @@ dependencies = [
 package = false
 
 [tool.pytest.ini_options]
-# Keep the steps of one scenario class on the same xdist worker.
-addopts = "-ra --dist loadscope"
+# Scenarios run one after another; there is deliberately no parallelism.
+addopts = "-ra"
 markers = [
     "incremental: steps of a scenario, run in order against one cell",
     "action: a scenario step that changes the system; its failure blocks later steps",

@@ -102,6 +102,16 @@ class Cell:
         """Overwrites `path` in place, so owner, group and mode are kept."""
         self._exec(service, ["sh", "-c", 'cat > "$1"', "sh", path], stdin=content)
 
+    def copy_to(self, service, local_path, container_dir="/var/tmp"):
+        """Copies a file into the container and returns its path there.
+
+        /tmp is a tmpfs in the systemd hosts, which `docker cp` can't write to.
+        """
+        target = f"{container_dir}/{Path(local_path).name}"
+        subprocess.run(["docker", "cp", str(local_path), f"{self.container_id(service)}:{target}"],
+                       check=True, capture_output=True, timeout=120)
+        return target
+
     def _exec(self, service, argv, stdin=None):
         cmd = ["docker", "exec", "-i", self.container_id(service), *argv]
         result = subprocess.run(cmd, input=stdin, text=True, capture_output=True, timeout=120)

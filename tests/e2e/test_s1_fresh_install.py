@@ -3,55 +3,15 @@
 The steps run in order against one cell (graylog + mongodb + opensearch).
 """
 
-import re
-
 import pytest
 
 from harness import graylog
-from harness.scenario import open_cell
 from harness.packages import run
-
-USER = GROUP = "graylog"
-DATA_DIR = "/var/lib/graylog-server"
-LOG_DIR = "/var/log/graylog-server"
-CONF = graylog.SERVER_CONF
-NODE_ID = "/etc/graylog/server/node-id"
-UNIT = "graylog-server"
-APPARMOR_ABI = "/etc/apparmor.d/abi/4.0"
-APPARMOR_PROFILE = "/etc/apparmor.d/graylog-headless-shell"
-
-UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-# Log entries from the packaged log4j2.xml start with
-# "<timestamp> <LEVEL> [Logger] message"; stack traces follow on extra lines.
-ENTRY_START_RE = re.compile(r"^\S+ (TRACE|DEBUG|INFO|WARN|ERROR|FATAL) ")
-# Errors that are expected in the test environment and unrelated to packaging.
-# Each pattern is matched against the whole entry including its stack trace.
-ALLOWED_ERRORS = [
-    # graylog-enterprise runs without a license.
-    re.compile(r"\[(AuditLogger|MongoAuditLogPeriodical)\] .*no valid license"),
-    # Graylog startup race: the field type poller (1s interval) queries an
-    # index set whose first index is still being allocated. Seen with
-    # graylog-server and graylog-enterprise 7.3.0-alpha.2.
-    re.compile(r"\[IndexFieldTypePollerPeriodical\] Uncaught exception in Periodical\n"
-               r"(.*\n)*Caused by: .*all shards failed"),
-]
-
-
-def log_entries(text):
-    """Splits a server.log into entries (first line plus continuation lines)."""
-    entries = []
-    for line in text.splitlines():
-        if ENTRY_START_RE.match(line) or not entries:
-            entries.append(line)
-        else:
-            entries[-1] += "\n" + line
-    return entries
-
-
-def summarize(entry):
-    """First line and "Caused by" lines of a log entry."""
-    lines = entry.splitlines()
-    return "\n".join([lines[0], *(f"    {l}" for l in lines[1:] if l.startswith("Caused by:"))])
+from harness.scenario import open_cell
+from harness.server import (
+    APPARMOR_ABI, APPARMOR_PROFILE, CONF, DATA_DIR, GROUP, LOG_DIR, NODE_ID, UNIT, USER, UUID_RE,
+    assert_mode, assert_not_world_accessible, unexpected_errors, unit_properties, wait_for_api,
+)
 
 
 @pytest.fixture(scope="class")
@@ -69,13 +29,6 @@ def host(cell):
 def state(package):
     """Values shared between the steps of one scenario run (per package)."""
     return {}
-
-
-def assert_mode(host, path, mode, user, group):
-    f = host.file(path)
-    assert f.exists, f"{path} does not exist"
-    actual = (oct(f.mode), f.user, f.group)
-    assert actual == (oct(mode), user, group), f"{path}: got {actual}, want {(oct(mode), user, group)}"
 
 
 @pytest.mark.incremental
@@ -116,8 +69,8 @@ class TestFreshInstall:
         state["node_id"] = node_id
 
     def test_unit_settings(self, host):
-        props = run(host, f"systemctl show -p User -p Group -p UMask {UNIT}").stdout.split()
-        assert sorted(props) == ["Group=graylog", "UMask=0027", "User=graylog"]
+        props = unit_properties(host, "User", "Group", "UMask")
+        assert props == {"User": USER, "Group": GROUP, "UMask": "0027"}
 
     def test_apparmor_profile(self, host):
         if not host.file(APPARMOR_ABI).exists:
@@ -131,11 +84,7 @@ class TestFreshInstall:
         assert_mode(host, CONF, 0o640, "root", GROUP)
 
         run(host, f"systemctl enable --now {UNIT}")
-        state["api"] = api = graylog.Api(cell.url("graylog", graylog.API_PORT))
-        api.wait_alive(
-            check=lambda: graylog.check_unit_healthy(host, UNIT),
-            diagnostics=lambda: graylog.unit_diagnostics(host, UNIT, f"{LOG_DIR}/server.log"),
-        )
+        state["api"] = wait_for_api(cell, host)
 
     def test_service_running_as_service_user(self, host):
         service = host.service(UNIT)
@@ -162,10 +111,7 @@ class TestFreshInstall:
         assert found == "", f"world-accessible files:\n{found}"
 
     def test_no_errors_in_server_log(self, host):
-        log = host.file(f"{LOG_DIR}/server.log").content_string
-        errors = [summarize(e) for e in log_entries(log)
-                  if ENTRY_START_RE.match(e).group(1) in ("ERROR", "FATAL")
-                  and not any(a.search(e) for a in ALLOWED_ERRORS)]
+        errors = unexpected_errors(host.file(f"{LOG_DIR}/server.log").content_string)
         assert errors == [], f"{len(errors)} unexpected ERROR entries in server.log:\n" + "\n".join(errors)
 
     @pytest.mark.action
@@ -182,7 +128,7 @@ class TestFreshInstall:
         # The modified config survives too (RPM renames it to .rpmsave).
         conf = CONF if os_config.family == "deb" else f"{CONF}.rpmsave"
         assert "opensearch:9200" in host.file(conf).content_string
-        assert not host.file(conf).mode & 0o007, f"{conf} is world-accessible"
+        assert_not_world_accessible(host, conf)
 
     @pytest.mark.action
     def test_purge(self, pm, host, package_file, os_config):

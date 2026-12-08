@@ -187,8 +187,8 @@ skips them. Inspection steps don't block, so one run reports every
 regression. Scenarios whose
 package isn't in `--pkg-dir` are skipped.
 
-Local parallelism via `pytest-xdist -n N`. A server cell needs roughly 4 GB
-RAM.
+Scenarios run sequentially, one cell at a time, to keep the harness simple
+(no pytest-xdist). A server cell needs roughly 4 GB RAM.
 
 ## CI (GitHub Actions)
 
@@ -199,8 +199,8 @@ RAM.
 - **Build jobs:** per package × target, `scripts/build-pkg -C` inside the
   `ghcr.io/graylog2/fpm-recipes-builder-*` images; upload artifacts. Cache
   `target/downloads` keyed on the `data.yml` sha256 values.
-- **Test jobs:** one per OS on `ubuntu-24.04` runners, `pytest -n 3`
-  (~15 min per OS).
+- **Test jobs:** one per OS on `ubuntu-24.04` runners; scenarios run
+  sequentially (~40 min per OS with the full catalogue).
 
 Jenkins remains the release build system.
 
