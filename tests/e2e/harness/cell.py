@@ -150,6 +150,20 @@ class Cell:
                                capture_output=True, check=False)
 
 
+def build_images(os_name):
+    """(Re)builds the systemd host image so Dockerfile changes always apply.
+
+    "docker compose up" alone reuses an existing image with the same tag.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+    env["E2E_OS"] = os_name
+    subprocess.run(
+        ["docker", "compose", "-f", str(COMPOSE_FILE), "--project-directory", str(SUITE_DIR),
+         "-p", "e2e-build", "build", "graylog"],
+        env=env, check=True, timeout=1800,
+    )
+
+
 def wait_until(predicate, timeout, interval=2.0, message="condition", fatal=()):
     """Polls `predicate` until it returns a truthy value and returns that value.
 

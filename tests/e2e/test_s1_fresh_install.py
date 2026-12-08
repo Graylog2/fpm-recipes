@@ -72,10 +72,15 @@ class TestFreshInstall:
         props = unit_properties(host, "User", "Group", "UMask")
         assert props == {"User": USER, "Group": GROUP, "UMask": "0027"}
 
-    def test_apparmor_profile(self, host):
+    def test_apparmor_profile(self, host, package, state):
         if not host.file(APPARMOR_ABI).exists:
             pytest.skip(f"{APPARMOR_ABI} missing, the profile is only deployed with AppArmor 4")
+        if package != "graylog-enterprise":
+            # Only graylog-enterprise ships the headless shell the profile is for.
+            assert not host.file(APPARMOR_PROFILE).exists, f"{package} must not deploy {APPARMOR_PROFILE}"
+            return
         assert_mode(host, APPARMOR_PROFILE, 0o644, "root", "root")
+        state["apparmor_profile_deployed"] = True
 
     @pytest.mark.action
     def test_configure_and_start(self, cell, host, state):
@@ -129,6 +134,10 @@ class TestFreshInstall:
         conf = CONF if os_config.family == "deb" else f"{CONF}.rpmsave"
         assert "opensearch:9200" in host.file(conf).content_string
         assert_not_world_accessible(host, conf)
+
+        # The deployed AppArmor profile is removed with the package (deb).
+        if state.get("apparmor_profile_deployed") and os_config.family == "deb":
+            assert not host.file(APPARMOR_PROFILE).exists, f"{APPARMOR_PROFILE} left behind"
 
     @pytest.mark.action
     def test_purge(self, pm, host, package_file, os_config):

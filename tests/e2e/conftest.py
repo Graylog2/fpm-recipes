@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from harness import SUITE_DIR, matrix, preflight
-from harness.cell import Cell
+from harness.cell import Cell, build_images
 from harness.packages import PackageManager, find_package
 
 REPO_DIR = SUITE_DIR.parent.parent
@@ -89,10 +89,11 @@ def pkg_dir(pytestconfig):
 
 
 @pytest.fixture(scope="session")
-def host_ready():
+def host_ready(os_config):
     found = preflight.problems()
     if found:
         pytest.exit("Host requirements not met:\n  - " + "\n  - ".join(found), returncode=4)
+    build_images(os_config.name)
 
 
 @pytest.fixture(scope="class")
