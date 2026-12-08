@@ -143,11 +143,12 @@ class Dnf(PackageManager):
         out = run(self.host, f"""rpm --eval '%{{lua: print(rpm.vercmp("{a}", "{b}"))}}'""").stdout
         return out.strip() == "-1"
 
+    # No "-q": it also hides the output of the package scriptlets.
     def install(self, *targets):
-        return run(self.host, f"dnf install -y -q {' '.join(targets)}")
+        return run(self.host, f"dnf install -y {' '.join(targets)}")
 
     def remove(self, name):
-        return run(self.host, f"dnf remove -y -q {name}")
+        return run(self.host, f"dnf remove -y {name}")
 
     def purge(self, name):
         raise NotImplementedError("RPM has no purge")
