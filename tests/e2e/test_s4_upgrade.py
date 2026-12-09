@@ -17,7 +17,7 @@ import pytest
 from testinfra.host import Host
 
 from harness import graylog, matrix
-from harness.cell import Cell, wait_until
+from harness.cell import Cell
 from harness.matrix import OsConfig, UpgradeFrom
 from harness.packages import PackageFile, PackageManager, find_package, newest_older_version, run
 from harness.repository import download_repository_package
@@ -63,11 +63,18 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     params: list[tuple[str, UpgradeFrom | None]] = []
     ids: list[str] = []
     for package in PACKAGES:
-        found = None
+        # Without a package file the scenario is skipped by the package_file
+        # fixture. Configuration errors (unknown OS or line, several package
+        # files) are left to the fixtures too, so they fail this scenario
+        # only instead of aborting the collection of the whole session.
+        sources: tuple[UpgradeFrom | None, ...] = (None,)
         if os_name and pkg_dir.is_dir():
-            found = find_package(pkg_dir, matrix.os_config(os_name).family, package)
-        # Without a package file the scenario is skipped by the package_file fixture.
-        sources: tuple[UpgradeFrom | None, ...] = matrix.line_config(found.line).upgrade_from if found else (None,)
+            try:
+                found = find_package(pkg_dir, matrix.os_config(os_name).family, package)
+                if found:
+                    sources = matrix.line_config(found.line).upgrade_from
+            except (RuntimeError, ValueError):
+                pass
         for source in sources:
             params.append((package, source))
             ids.append(f"{package}-{source.id if source else 'no-package'}")
@@ -75,7 +82,10 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
 
 
 @pytest.fixture(scope="class")
-def cell(request: pytest.FixtureRequest, package_file: PackageFile, upgrade_from: UpgradeFrom) -> Iterator[Cell]:
+def cell(request: pytest.FixtureRequest, package_file: PackageFile, upgrade_from: UpgradeFrom | None) -> Iterator[Cell]:
+    # Raises the configuration error that pytest_generate_tests left for later.
+    matrix.line_config(package_file.line)
+    assert upgrade_from is not None
     yield from open_cell(
         request, f"s4-{package_file.name}-{upgrade_from.id}", ["graylog", "mongodb", "opensearch"], package_file.line
     )
@@ -192,16 +202,15 @@ class TestUpgrade:
         api.find_message("e2e_marker", state["marker"], timeout=60)
 
     def test_ingest_after_upgrade(self, cell: Cell, state: State) -> None:
+        api = state["api"]
+        # The input is relaunched after the restart. Wait for it in Graylog:
+        # a successful connect to the published port proves nothing, because
+        # docker-proxy accepts it even while nothing listens in the container.
+        api.wait_input_running(state["input_id"], 60)
         marker = graylog.new_marker()
         address, port = cell.port("graylog", graylog.GELF_PORT)
-
-        def send() -> bool:
-            graylog.send_gelf_tcp(address, port, "e2e_marker", marker)
-            return True
-
-        # The input is relaunched after the restart; retry until it accepts.
-        wait_until(send, 60, message="GELF input accepting connections")
-        state["api"].find_message("e2e_marker", marker)
+        graylog.send_gelf_tcp(address, port, "e2e_marker", marker)
+        api.find_message("e2e_marker", marker)
 
     def test_no_errors_in_server_log(self, host: Host) -> None:
         errors = unexpected_errors(host.file(f"{LOG_DIR}/server.log").content_string)

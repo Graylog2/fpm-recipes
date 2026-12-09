@@ -128,21 +128,28 @@ class Api:
         }
         input_id: str = self.post("/system/inputs", body).json()["id"]
 
-        def state() -> str | None:
-            states: list[dict[str, str]] = self.get("/system/inputstates").json()["states"]
-            return next((s["state"] for s in states if s["id"] == input_id), None)
-
-        message = f"input {input_id} RUNNING"
         try:
             # Global inputs created via the API launch on their own. Starting
             # one explicitly as well launches it twice ("Address already in use").
-            wait_until(lambda: state() == "RUNNING", 15, interval=1, message=message)
+            self.wait_input_running(input_id, 15, interval=1)
         except TimeoutError:
             # Only start it if it isn't on its way up (e.g. created in setup mode).
-            if state() not in ("STARTING", "RUNNING"):
+            if self.input_state(input_id) not in ("STARTING", "RUNNING"):
                 self.put(f"/system/inputstates/{input_id}")
-            wait_until(lambda: state() == "RUNNING", 60, message=message)
+            self.wait_input_running(input_id, 60)
         return input_id
+
+    def input_state(self, input_id: str) -> str | None:
+        states: list[dict[str, str]] = self.get("/system/inputstates").json()["states"]
+        return next((s["state"] for s in states if s["id"] == input_id), None)
+
+    def wait_input_running(self, input_id: str, timeout: float, interval: float = 2.0) -> None:
+        wait_until(
+            lambda: self.input_state(input_id) == "RUNNING",
+            timeout,
+            interval=interval,
+            message=f"input {input_id} RUNNING",
+        )
 
     def input_exists(self, input_id: str) -> bool:
         resp = self.session.get(f"{self.base_url}/system/inputs/{input_id}", timeout=30)
