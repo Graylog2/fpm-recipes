@@ -16,6 +16,7 @@ package = false
 [tool.pytest.ini_options]
 # Scenarios run one after another; there is deliberately no parallelism.
 addopts = "-ra"
+testpaths = ["scenarios"]
 markers = [
     "incremental: steps of a scenario, run in order against one cell",
     "action: a scenario step that changes the system; its failure blocks later steps",
@@ -51,4 +52,4 @@ strict = true
 python_version = "3.11"
 # testinfra ships no type information, see typings/testinfra.
 mypy_path = "$MYPY_CONFIG_FILE_DIR/typings"
-files = ["conftest.py", "harness", "test_*.py"]
+files = ["conftest.py", "harness", "scenarios"]

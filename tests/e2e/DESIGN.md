@@ -169,7 +169,7 @@ tests/e2e/
   images/<os>/Dockerfile
   harness/                  # cell (compose), packages, graylog API, preflight
   conftest.py
-  test_s<N>_*.py
+  scenarios/test_s<N>_*.py
 ```
 
 pytest + pytest-testinfra (Docker backend). Entrypoint:
