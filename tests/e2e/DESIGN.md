@@ -59,12 +59,20 @@ preflight automation is needed.
 ## Topology
 
 One `compose.yaml` with profiles. One systemd "host" container per package
-under test, plus backing services:
+under test, plus backing services. The `graylog` host has no profile and is
+always started; the profile selects its search backend, and with it the cell:
 
-| Cell              | Containers                                              |
-|-------------------|---------------------------------------------------------|
-| server/enterprise | `graylog` (systemd) + `mongodb` + `opensearch`          |
-| datanode          | `graylog` (systemd) + `datanode` (systemd) + `mongodb`  |
+| Cell              | Profile      | Containers                                              |
+|-------------------|--------------|---------------------------------------------------------|
+| server/enterprise | `opensearch` | `graylog` (systemd) + `mongodb` + `opensearch`          |
+| datanode          | `datanode`   | `graylog` (systemd) + `datanode` (systemd) + `mongodb`  |
+
+A scenario names its backend (`open_cell(..., "opensearch" | "datanode", ...)`);
+the harness sets `COMPOSE_PROFILES` and asks `docker compose config` which
+services that starts. Services labelled `e2e.systemd-host` are the systemd
+hosts it waits for and collects journals from. MongoDB belongs to both
+profiles, so without a profile only the `graylog` host starts; single-container
+scenarios like S10 can build on that.
 
 MongoDB and OpenSearch versions are pinned per Graylog line in `matrix.yml`
 (newest supported). They are not varied — backend compatibility is tested in

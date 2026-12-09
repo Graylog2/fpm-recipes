@@ -6,7 +6,7 @@ import re
 import secrets
 import socket
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import requests
@@ -17,6 +17,8 @@ from .cell import Cell, wait_until
 SERVER_CONF = "/etc/graylog/server/server.conf"
 API_PORT = 9000
 GELF_PORT = 12201
+
+MONGODB_URI = "mongodb://mongodb:27017/graylog"
 
 ADMIN_USER = "admin"
 ADMIN_PASSWORD = "e2e-admin-password"
@@ -38,19 +40,24 @@ def set_option(text: str, key: str, value: str) -> str:
     return text
 
 
+def edit_config(cell: Cell, service: str, path: str, settings: Mapping[str, str]) -> None:
+    """Sets options in a Graylog config file, in place like an admin would."""
+    text = cell.read_file(service, path)
+    for key, value in settings.items():
+        text = set_option(text, key, value)
+    cell.write_file(service, path, text)
+
+
 def configure_server(cell: Cell, service: str = "graylog", **options: str) -> dict[str, str]:
     """Edits server.conf in place with the settings needed to run the server."""
     settings = {
         "password_secret": secrets.token_urlsafe(72),
         "root_password_sha2": hashlib.sha256(ADMIN_PASSWORD.encode()).hexdigest(),
         "http_bind_address": f"0.0.0.0:{API_PORT}",
-        "mongodb_uri": "mongodb://mongodb:27017/graylog",
+        "mongodb_uri": MONGODB_URI,
         **options,
     }
-    text = cell.read_file(service, SERVER_CONF)
-    for key, value in settings.items():
-        text = set_option(text, key, value)
-    cell.write_file(service, SERVER_CONF, text)
+    edit_config(cell, service, SERVER_CONF, settings)
     return settings
 
 
@@ -150,6 +157,11 @@ class Api:
             interval=interval,
             message=f"input {input_id} RUNNING",
         )
+
+    def datanodes(self) -> list[dict[str, Any]]:
+        """The data nodes the server knows, with "node_id" and "datanode_status"."""
+        nodes: list[dict[str, Any]] = self.get("/system/cluster/datanodes").json()["elements"]
+        return nodes
 
     def input_exists(self, input_id: str) -> bool:
         resp = self.session.get(f"{self.base_url}/system/inputs/{input_id}", timeout=30)

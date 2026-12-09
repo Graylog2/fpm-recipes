@@ -9,6 +9,13 @@
 #   E2E_PKG_DIR             Absolute path of the packages under test
 #   E2E_MONGODB_VERSION     MongoDB image tag
 #   E2E_OPENSEARCH_VERSION  OpenSearch image tag
+#
+# Profiles select the search backend of the "graylog" host; exactly one is
+# active per cell (COMPOSE_PROFILES, set by the harness):
+#   opensearch  plain OpenSearch container + MongoDB
+#   datanode    graylog-datanode systemd host + MongoDB
+# Services labelled e2e.systemd-host are systemd hosts the harness waits for
+# and collects journals from.
 
 x-systemd: &systemd
   image: e2e-systemd-${E2E_OS:?E2E_OS must be set}
@@ -24,6 +31,8 @@ x-systemd: &systemd
     - /tmp
   environment:
     container: docker
+  labels:
+    e2e.systemd-host: "true"
   volumes:
     # Defaults to this directory so the file also works without packages.
     - ${E2E_PKG_DIR:-.}:/packages:ro
@@ -37,9 +46,18 @@ services:
       - 127.0.0.1::9000    # REST API
       - 127.0.0.1::12201   # GELF TCP input used for data continuity checks
 
+  # Systemd host for graylog-datanode.
+  datanode:
+    <<: *systemd
+    hostname: datanode
+    profiles: [datanode]
+    ulimits:
+      # The unit sets LimitNOFILE=65535, which needs a hard limit at least as high.
+      nofile: { soft: 65536, hard: 65536 }
+
   mongodb:
     image: mongo:${E2E_MONGODB_VERSION:-7.0}
-    profiles: [mongodb]
+    profiles: [opensearch, datanode]
     healthcheck:
       test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping').ok"]
       interval: 2s

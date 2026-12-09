@@ -1,5 +1,6 @@
 """A test cell: one Docker Compose project with systemd hosts and backends."""
 
+import json
 import os
 import secrets
 import subprocess
@@ -7,7 +8,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, Literal, TypeVar
 
 import testinfra
 from testinfra.host import Host
@@ -17,6 +18,11 @@ from .matrix import LineConfig
 
 COMPOSE_FILE = SUITE_DIR / "compose.yaml"
 
+Backend = Literal["opensearch", "datanode"]
+"""Search backend of a cell, i.e. the compose profile that is active."""
+
+SYSTEMD_HOST_LABEL = "e2e.systemd-host"
+
 T = TypeVar("T")
 
 
@@ -25,13 +31,13 @@ class Cell:
 
     The compose file and project directory are always passed explicitly so a
     COMPOSE_FILE or similar in the environment can't redirect the commands.
+    The backend selects the compose profile, and with it the services besides
+    the "graylog" host: see compose.yaml.
     """
 
-    def __init__(
-        self, name: str, os_name: str, pkg_dir: str | Path, line_config: LineConfig, services: Iterable[str]
-    ) -> None:
+    def __init__(self, name: str, os_name: str, pkg_dir: str | Path, line_config: LineConfig, backend: Backend) -> None:
         self.project = f"e2e-{name}-{secrets.token_hex(3)}"
-        self.services = list(services)
+        self.backend = backend
         self.env = {
             # Drop COMPOSE_* settings of the caller (e.g. COMPOSE_FILE).
             **{k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")},
@@ -39,9 +45,9 @@ class Cell:
             "E2E_PKG_DIR": str(Path(pkg_dir).resolve()),
             "E2E_MONGODB_VERSION": line_config.mongodb,
             "E2E_OPENSEARCH_VERSION": line_config.opensearch,
-            # Activates the profiles of the backends this cell uses.
-            "COMPOSE_PROFILES": ",".join(self.services),
+            "COMPOSE_PROFILES": backend,
         }
+        self._config: dict[str, dict[str, Any]] | None = None
         self._hosts: dict[str, Host] = {}
         # Set when a scenario step fails; --keep keeps failed cells.
         self.failed = False
@@ -68,24 +74,36 @@ class Cell:
             text=True,
             timeout=timeout,
             stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.STDOUT if capture else None,
+            stderr=subprocess.PIPE if capture else None,
         )
         if check and result.returncode != 0:
-            output = f"\n{result.stdout}" if capture else ""
+            output = f"\n{result.stdout}{result.stderr}" if capture else ""
             raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(cmd)}{output}")
         return result
 
     def up(self) -> None:
-        self.compose("up", "-d", "--wait", "--wait-timeout", "300", *self.services)
+        # Starts the services without a profile plus those of the backend.
+        self.compose("up", "-d", "--wait", "--wait-timeout", "300")
         for service in self.systemd_services():
             self.wait_for_systemd(service)
 
     def down(self) -> None:
         self.compose("down", "-v", "--remove-orphans", check=False, capture=True)
 
+    def services(self) -> dict[str, dict[str, Any]]:
+        """Name and configuration of the services the active profile starts."""
+        if self._config is None:
+            out = self.compose("config", "--format", "json", capture=True, timeout=60).stdout
+            self._config = json.loads(out)["services"]
+        return self._config
+
     def systemd_services(self) -> list[str]:
-        # Backends are plain containers, every other service is a systemd host.
-        return [s for s in self.services if s not in ("mongodb", "opensearch")]
+        """The services that are systemd hosts (labelled in compose.yaml)."""
+        return sorted(
+            name
+            for name, config in self.services().items()
+            if config.get("labels", {}).get(SYSTEMD_HOST_LABEL) == "true"
+        )
 
     def container_id(self, service: str) -> str:
         cid = self.compose("ps", "-a", "-q", service, capture=True).stdout.strip()
@@ -162,7 +180,12 @@ class Cell:
         save(
             "compose.log", lambda: self.compose("logs", "--no-color", "--timestamps", capture=True, check=False).stdout
         )
-        for service in self.systemd_services():
+        try:
+            services = self.systemd_services()
+        except Exception as e:  # noqa: BLE001 - e.g. an invalid compose file
+            (dest / "services.error").write_text(f"{type(e).__name__}: {e}\n")
+            services = []
+        for service in services:
             save(f"{service}.journal.log", output(service, "journalctl --no-pager -o short-iso"))
             save(f"{service}.units.txt", output(service, "systemctl list-units --all --no-pager"))
             try:

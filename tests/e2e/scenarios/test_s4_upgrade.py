@@ -86,9 +86,7 @@ def cell(request: pytest.FixtureRequest, package_file: PackageFile, upgrade_from
     # Raises the configuration error that pytest_generate_tests left for later.
     matrix.line_config(package_file.line)
     assert upgrade_from is not None
-    yield from open_cell(
-        request, f"s4-{package_file.name}-{upgrade_from.id}", ["graylog", "mongodb", "opensearch"], package_file.line
-    )
+    yield from open_cell(request, f"s4-{package_file.name}-{upgrade_from.id}", "opensearch", package_file.line)
 
 
 @pytest.fixture(scope="class")

@@ -46,7 +46,7 @@ class State(TypedDict, total=False):
 
 @pytest.fixture(scope="class")
 def cell(request: pytest.FixtureRequest, package_file: PackageFile) -> Iterator[Cell]:
-    yield from open_cell(request, f"s1-{package_file.name}", ["graylog", "mongodb", "opensearch"], package_file.line)
+    yield from open_cell(request, f"s1-{package_file.name}", "opensearch", package_file.line)
 
 
 @pytest.fixture(scope="class")
