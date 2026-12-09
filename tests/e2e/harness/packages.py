@@ -4,8 +4,9 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
+import yaml
 from testinfra.backend.base import CommandResult
 from testinfra.host import Host
 
@@ -15,6 +16,8 @@ _DEB_RE = re.compile(r"^(?P<name>[a-z0-9.+-]+)_(?P<version>[^_]+)_(?P<arch>[a-z0
 _RPM_RE = re.compile(r"^(?P<name>[a-z0-9.+-]+?)-(?P<version>\d[^-]*-[^-]+)\.(?P<arch>[a-z0-9_]+)\.rpm$")
 
 CONTAINER_PKG_DIR = "/packages"
+
+DATA_FILE = Path(__file__).resolve().parents[3] / "recipes" / "data.yml"
 
 
 @dataclass(frozen=True)
@@ -33,18 +36,46 @@ class PackageFile:
         return f"{CONTAINER_PKG_DIR}/{self.path.name}"
 
 
+def recipe_version(name: str) -> str | None:
+    """The "<version>-<revision>" that recipes/data.yml currently builds for `name`.
+
+    None if the data file or the keys are missing.
+    """
+    try:
+        with open(DATA_FILE) as f:
+            data: dict[str, Any] = yaml.safe_load(f)
+    except OSError:
+        return None
+    entry = {**data.get("default", {}), **(data.get(name) or {})}
+    if "version" not in entry or "revision" not in entry:
+        return None
+    return f"{entry['version']}-{entry['revision']}"
+
+
 def find_package(pkg_dir: str | Path, family: str, name: str) -> PackageFile | None:
-    """Returns the single package file for `name`, or None if there is none."""
+    """Returns the package file for `name`, or None if there is none.
+
+    scripts/build-pkg writes every build to target/, so the directory may hold
+    older builds too. Then the one with the version recipes/data.yml builds is
+    used; if there isn't exactly one, it's an error.
+    """
     pattern = _DEB_RE if family == "deb" else _RPM_RE
     found = []
     for path in sorted(Path(pkg_dir).glob(f"*.{family}")):
         m = pattern.match(path.name)
         if m and m["name"] == name:
             found.append(PackageFile(name=name, version=m["version"], path=path))
-    if len(found) > 1:
-        names = ", ".join(p.path.name for p in found)
-        raise RuntimeError(f"More than one {name} package in {pkg_dir}: {names}")
-    return found[0] if found else None
+    if len(found) <= 1:
+        return found[0] if found else None
+    current = recipe_version(name)
+    matching = [p for p in found if p.version == current]
+    if len(matching) == 1:
+        return matching[0]
+    names = ", ".join(p.path.name for p in found)
+    raise RuntimeError(
+        f"More than one {name} package in {pkg_dir} ({names}) and {len(matching)} with the version "
+        f"recipes/data.yml builds ({current}). Remove the others or use --pkg-dir with only the packages to test."
+    )
 
 
 class CommandFailed(AssertionError):

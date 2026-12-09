@@ -123,6 +123,9 @@ data node) up front and fails with a clear message.
 - **Package under test:** `target/` output of `scripts/build-pkg` (path via
   env var / CLI option), mounted read-only and installed with
   `apt install ./pkg.deb` / `dnf install ./pkg.rpm` so dependencies resolve.
+  `target/` keeps older builds, so with several files for one package the
+  one with the version `recipes/data.yml` builds is used; anything else
+  ambiguous is an error.
 - **"From" versions:** install the `graylog-X.Y-repository` package from
   packages.graylog2.org, then `apt install graylog-server=<ver>` /
   `dnf install graylog-server-<ver>`.
