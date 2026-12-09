@@ -162,6 +162,7 @@ but systemd not PID 1). The test detects and labels which case applies.
 tests/e2e/
   DESIGN.md
   pyproject.toml, uv.lock   # uv-managed, scoped to the suite
+  typings/                  # type stubs for testinfra
   matrix.yml
   compose.yaml
   check-systemd-boot.sh     # verifies a host can run the systemd images
@@ -189,6 +190,19 @@ package isn't in `--pkg-dir` are skipped.
 
 Scenarios run sequentially, one cell at a time, to keep the harness simple
 (no pytest-xdist). A server cell needs roughly 4 GB RAM.
+
+The suite's Python code is fully typed and formatted with ruff. Before
+committing, run:
+
+```
+uv run --directory tests/e2e ruff format
+uv run --directory tests/e2e ruff check
+uv run --directory tests/e2e mypy
+```
+
+mypy runs in strict mode. testinfra ships no type information, so the parts
+of it the suite uses are declared in `typings/testinfra/`; extend those stubs
+when a test needs another testinfra module or attribute.
 
 ## CI (GitHub Actions)
 

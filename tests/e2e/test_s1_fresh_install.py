@@ -3,51 +3,79 @@
 The steps run in order against one cell (graylog + mongodb + opensearch).
 """
 
+from collections.abc import Iterator
+from typing import TypedDict
+
 import pytest
+from testinfra.host import Host
 
 from harness import graylog
-from harness.packages import run
+from harness.cell import Cell
+from harness.matrix import OsConfig
+from harness.packages import PackageFile, PackageManager, run
 from harness.scenario import open_cell
 from harness.server import (
-    APPARMOR_ABI, APPARMOR_PROFILE, CONF, DATA_DIR, GROUP, LOG_DIR, NODE_ID, UNIT, USER, UUID_RE,
-    assert_mode, assert_not_world_accessible, unexpected_errors, unit_properties, wait_for_api,
+    APPARMOR_ABI,
+    APPARMOR_PROFILE,
+    CONF,
+    DATA_DIR,
+    GROUP,
+    LOG_DIR,
+    NODE_ID,
+    UNIT,
+    USER,
+    UUID_RE,
+    assert_mode,
+    assert_not_world_accessible,
+    unexpected_errors,
+    unit_properties,
+    wait_for_api,
 )
 
 
-@pytest.fixture(scope="class")
-def cell(request, package_file):
-    yield from open_cell(request, f"s1-{package_file.name}",
-                         ["graylog", "mongodb", "opensearch"], package_file.line)
+class State(TypedDict, total=False):
+    """Values shared between the steps of one scenario run."""
+
+    install_output: str
+    node_id: str
+    apparmor_profile_deployed: bool
+    api: graylog.Api
+    input_id: str
+    marker: str
 
 
 @pytest.fixture(scope="class")
-def host(cell):
+def cell(request: pytest.FixtureRequest, package_file: PackageFile) -> Iterator[Cell]:
+    yield from open_cell(request, f"s1-{package_file.name}", ["graylog", "mongodb", "opensearch"], package_file.line)
+
+
+@pytest.fixture(scope="class")
+def host(cell: Cell) -> Host:
     return cell.host("graylog")
 
 
 @pytest.fixture(scope="class")
-def state(package):
-    """Values shared between the steps of one scenario run (per package)."""
-    return {}
+def state(package: str) -> State:
+    """One per scenario run (per package)."""
+    return State()
 
 
 @pytest.mark.incremental
 @pytest.mark.parametrize("package", ["graylog-server", "graylog-enterprise"], scope="class")
 class TestFreshInstall:
-
     @pytest.mark.action
-    def test_install(self, pm, package_file, state):
+    def test_install(self, pm: PackageManager, package_file: PackageFile, state: State) -> None:
         result = pm.install(package_file.container_path)
         state["install_output"] = result.stdout + result.stderr
         assert pm.installed_version(package_file.name) == package_file.version
 
-    def test_service_not_started_automatically(self, host, state):
+    def test_service_not_started_automatically(self, host: Host, state: State) -> None:
         service = host.service(UNIT)
         assert not service.is_enabled
         assert not service.is_running
         assert "does NOT start automatically" in state["install_output"]
 
-    def test_user_and_group(self, host, os_config):
+    def test_user_and_group(self, host: Host, os_config: OsConfig) -> None:
         user = host.user(USER)
         assert user.exists
         assert user.group == GROUP
@@ -56,23 +84,23 @@ class TestFreshInstall:
         assert user.uid < 1000, "must be a system user"
         assert host.group(GROUP).exists
 
-    def test_data_and_log_directories(self, host):
+    def test_data_and_log_directories(self, host: Host) -> None:
         assert_mode(host, DATA_DIR, 0o750, USER, GROUP)
         assert_mode(host, LOG_DIR, 0o750, USER, GROUP)
 
-    def test_config_file_restricted(self, host):
+    def test_config_file_restricted(self, host: Host) -> None:
         assert_mode(host, CONF, 0o640, "root", GROUP)
 
-    def test_node_id_created(self, host, state):
+    def test_node_id_created(self, host: Host, state: State) -> None:
         node_id = host.file(NODE_ID).content_string.strip()
         assert UUID_RE.match(node_id), f"unexpected node-id {node_id!r}"
         state["node_id"] = node_id
 
-    def test_unit_settings(self, host):
+    def test_unit_settings(self, host: Host) -> None:
         props = unit_properties(host, "User", "Group", "UMask")
         assert props == {"User": USER, "Group": GROUP, "UMask": "0027"}
 
-    def test_apparmor_profile(self, host, package, state):
+    def test_apparmor_profile(self, host: Host, package: str, state: State) -> None:
         if not host.file(APPARMOR_ABI).exists:
             pytest.skip(f"{APPARMOR_ABI} missing, the profile is only deployed with AppArmor 4")
         if package != "graylog-enterprise":
@@ -83,7 +111,7 @@ class TestFreshInstall:
         state["apparmor_profile_deployed"] = True
 
     @pytest.mark.action
-    def test_configure_and_start(self, cell, host, state):
+    def test_configure_and_start(self, cell: Cell, host: Host, state: State) -> None:
         graylog.configure_server(cell, elasticsearch_hosts="http://opensearch:9200")
         # The edit is in place, the restricted permissions must be unchanged.
         assert_mode(host, CONF, 0o640, "root", GROUP)
@@ -91,7 +119,7 @@ class TestFreshInstall:
         run(host, f"systemctl enable --now {UNIT}")
         state["api"] = wait_for_api(cell, host)
 
-    def test_service_running_as_service_user(self, host):
+    def test_service_running_as_service_user(self, host: Host) -> None:
         service = host.service(UNIT)
         assert service.is_enabled
         assert service.is_running
@@ -99,7 +127,7 @@ class TestFreshInstall:
         assert host.file(f"/proc/{pid}").user == USER
 
     @pytest.mark.action
-    def test_ingest_message(self, cell, state):
+    def test_ingest_message(self, cell: Cell, state: State) -> None:
         api = state["api"]
         state["input_id"] = api.create_gelf_tcp_input()
         state["marker"] = marker = graylog.new_marker()
@@ -107,7 +135,7 @@ class TestFreshInstall:
         graylog.send_gelf_tcp(address, port, "e2e_marker", marker)
         api.find_message("e2e_marker", marker)
 
-    def test_service_files_not_world_accessible(self, host):
+    def test_service_files_not_world_accessible(self, host: Host) -> None:
         # Files created by the running service (journal, server.log) must
         # follow the unit's UMask=0027.
         assert host.file(f"{DATA_DIR}/journal").is_directory
@@ -115,12 +143,14 @@ class TestFreshInstall:
         found = run(host, f"find {DATA_DIR} {LOG_DIR} -perm /o=rwx").stdout.strip()
         assert found == "", f"world-accessible files:\n{found}"
 
-    def test_no_errors_in_server_log(self, host):
+    def test_no_errors_in_server_log(self, host: Host) -> None:
         errors = unexpected_errors(host.file(f"{LOG_DIR}/server.log").content_string)
         assert errors == [], f"{len(errors)} unexpected ERROR entries in server.log:\n" + "\n".join(errors)
 
     @pytest.mark.action
-    def test_remove(self, pm, host, package_file, os_config, state):
+    def test_remove(
+        self, pm: PackageManager, host: Host, package_file: PackageFile, os_config: OsConfig, state: State
+    ) -> None:
         pm.remove(package_file.name)
         assert pm.installed_version(package_file.name) is None
         assert not host.service(UNIT).is_running
@@ -140,7 +170,7 @@ class TestFreshInstall:
             assert not host.file(APPARMOR_PROFILE).exists, f"{APPARMOR_PROFILE} left behind"
 
     @pytest.mark.action
-    def test_purge(self, pm, host, package_file, os_config):
+    def test_purge(self, pm: PackageManager, host: Host, package_file: PackageFile, os_config: OsConfig) -> None:
         if os_config.family != "deb":
             pytest.skip("RPM has no purge")
         pm.purge(package_file.name)

@@ -20,3 +20,35 @@ markers = [
     "incremental: steps of a scenario, run in order against one cell",
     "action: a scenario step that changes the system; its failure blocks later steps",
 ]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261206",
+    "types-requests>=2.33.0.20261030",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # isort
+    "B",       # flake8-bugbear
+    "BLE",     # flake8-blind-except
+    "UP",      # pyupgrade
+    "SIM",     # flake8-simplify
+    "PT",      # flake8-pytest-style
+    "RUF",     # ruff-specific
+]
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+# testinfra ships no type information, see typings/testinfra.
+mypy_path = "$MYPY_CONFIG_FILE_DIR/typings"
+files = ["conftest.py", "harness", "test_*.py"]

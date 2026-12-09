@@ -1,8 +1,13 @@
 """Locating packages under test and driving the OS package manager."""
 
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
+
+from testinfra.backend.base import CommandResult
+from testinfra.host import Host
 
 # graylog-server_7.3.0-3.alpha.2_amd64.deb
 _DEB_RE = re.compile(r"^(?P<name>[a-z0-9.+-]+)_(?P<version>[^_]+)_(?P<arch>[a-z0-9]+)\.deb$")
@@ -19,16 +24,16 @@ class PackageFile:
     path: Path
 
     @property
-    def line(self):
+    def line(self) -> str:
         """The Graylog line, e.g. "7.3" for version "7.3.0-3.alpha.2"."""
         return ".".join(self.version.split(".")[:2])
 
     @property
-    def container_path(self):
+    def container_path(self) -> str:
         return f"{CONTAINER_PKG_DIR}/{self.path.name}"
 
 
-def find_package(pkg_dir, family, name):
+def find_package(pkg_dir: str | Path, family: str, name: str) -> PackageFile | None:
     """Returns the single package file for `name`, or None if there is none."""
     pattern = _DEB_RE if family == "deb" else _RPM_RE
     found = []
@@ -46,7 +51,7 @@ class CommandFailed(AssertionError):
     pass
 
 
-def run(host, cmd):
+def run(host: Host, cmd: str) -> CommandResult:
     """Runs `cmd` on a testinfra host and fails with its full output if needed."""
     result = host.run(cmd)
     if result.rc != 0:
@@ -57,15 +62,55 @@ def run(host, cmd):
     return result
 
 
-class PackageManager:
+class PackageManager(ABC):
     """Package operations as a customer would run them."""
 
-    def __init__(self, host):
+    family: ClassVar[str]
+
+    def __init__(self, host: Host) -> None:
         self.host = host
 
     @staticmethod
-    def for_family(family, host):
-        return {"deb": Apt, "rpm": Dnf}[family](host)
+    def for_family(family: str, host: Host) -> "PackageManager":
+        managers: dict[str, type[PackageManager]] = {"deb": Apt, "rpm": Dnf}
+        return managers[family](host)
+
+    @abstractmethod
+    def install_https_prerequisites(self) -> None: ...
+
+    @abstractmethod
+    def refresh(self) -> CommandResult:
+        """Fetches the package lists, e.g. after adding a repository."""
+
+    @abstractmethod
+    def install_version(self, name: str, version: str) -> CommandResult: ...
+
+    @abstractmethod
+    def upgrade_from_file(self, path: str) -> CommandResult:
+        """Upgrades from a package file, keeping modified config files."""
+
+    @abstractmethod
+    def available_versions(self, name: str) -> list[str]:
+        """All versions of `name` in the configured repositories."""
+
+    @abstractmethod
+    def version_lt(self, a: str, b: str) -> bool: ...
+
+    @abstractmethod
+    def install(self, *targets: str) -> CommandResult: ...
+
+    @abstractmethod
+    def remove(self, name: str) -> CommandResult: ...
+
+    @abstractmethod
+    def purge(self, name: str) -> CommandResult: ...
+
+    @abstractmethod
+    def installed_version(self, name: str) -> str | None:
+        """The installed version of `name`, or None if it isn't installed."""
+
+    @abstractmethod
+    def log_files(self) -> list[str]: ...
 
 
 class Apt(PackageManager):
@@ -74,96 +119,95 @@ class Apt(PackageManager):
     # Unattended upgrades keep a modified conffile, like most automation does.
     KEEP_CONFFILES = "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 
-    def install_https_prerequisites(self):
+    def install_https_prerequisites(self) -> None:
         # What a customer following the docs has (via wget/curl), but the
         # minimal images don't.
         self.install("ca-certificates")
 
-    def refresh(self):
-        """Fetches the package lists, e.g. after adding a repository."""
+    def refresh(self) -> CommandResult:
         return run(self.host, "apt-get update -q")
 
-    def install_version(self, name, version):
+    def install_version(self, name: str, version: str) -> CommandResult:
         return self.install(f"{name}={version}")
 
-    def upgrade_from_file(self, path):
+    def upgrade_from_file(self, path: str) -> CommandResult:
         run(self.host, "apt-get update -q")
         return run(self.host, f"apt-get install -y -q {self.KEEP_CONFFILES} {path} </dev/null")
 
-    def available_versions(self, name):
-        """All versions of `name` in the configured repositories."""
+    def available_versions(self, name: str) -> list[str]:
         out = self.host.run(f"apt-cache madison {name}").stdout
-        return sorted({cols[1].strip() for cols in (l.split("|") for l in out.splitlines()) if len(cols) >= 2})
+        rows = (line.split("|") for line in out.splitlines())
+        return sorted({cols[1].strip() for cols in rows if len(cols) >= 2})
 
-    def version_lt(self, a, b):
+    def version_lt(self, a: str, b: str) -> bool:
         return self.host.run(f"dpkg --compare-versions '{a}' lt '{b}'").rc == 0
 
-    def install(self, *targets):
+    def install(self, *targets: str) -> CommandResult:
         run(self.host, "apt-get update -q")
         return run(self.host, f"apt-get install -y -q {' '.join(targets)} </dev/null")
 
-    def remove(self, name):
+    def remove(self, name: str) -> CommandResult:
         return run(self.host, f"apt-get remove -y -q {name} </dev/null")
 
-    def purge(self, name):
+    def purge(self, name: str) -> CommandResult:
         return run(self.host, f"apt-get purge -y -q {name} </dev/null")
 
-    def installed_version(self, name):
+    def installed_version(self, name: str) -> str | None:
         result = self.host.run(f"dpkg-query -W -f '${{db:Status-Status}} ${{Version}}' {name}")
         if result.rc != 0:
             return None
         status, _, version = result.stdout.partition(" ")
         return version if status == "installed" else None
 
-    def log_files(self):
+    def log_files(self) -> list[str]:
         return ["/var/log/apt/term.log", "/var/log/apt/history.log", "/var/log/dpkg.log"]
 
 
 class Dnf(PackageManager):
     family = "rpm"
 
-    def install_https_prerequisites(self):
+    def install_https_prerequisites(self) -> None:
         pass  # ca-certificates are part of the base image
 
-    def refresh(self):
+    def refresh(self) -> CommandResult:
         return run(self.host, "dnf makecache -q")
 
-    def install_version(self, name, version):
+    def install_version(self, name: str, version: str) -> CommandResult:
         return self.install(f"{name}-{version}")
 
-    def upgrade_from_file(self, path):
+    def upgrade_from_file(self, path: str) -> CommandResult:
         # Modified %config(noreplace) files are kept, the new one is .rpmnew.
         return self.install(path)
 
-    def available_versions(self, name):
+    def available_versions(self, name: str) -> list[str]:
         out = self.host.run(f"dnf repoquery -q --showduplicates --qf '%{{version}}-%{{release}}' {name}").stdout
-        return sorted({l.strip() for l in out.splitlines() if l.strip()})
+        return sorted({line.strip() for line in out.splitlines() if line.strip()})
 
-    def version_lt(self, a, b):
+    def version_lt(self, a: str, b: str) -> bool:
         out = run(self.host, f"""rpm --eval '%{{lua: print(rpm.vercmp("{a}", "{b}"))}}'""").stdout
         return out.strip() == "-1"
 
     # No "-q": it also hides the output of the package scriptlets.
-    def install(self, *targets):
+    def install(self, *targets: str) -> CommandResult:
         return run(self.host, f"dnf install -y {' '.join(targets)}")
 
-    def remove(self, name):
+    def remove(self, name: str) -> CommandResult:
         return run(self.host, f"dnf remove -y {name}")
 
-    def purge(self, name):
+    def purge(self, name: str) -> CommandResult:
         raise NotImplementedError("RPM has no purge")
 
-    def installed_version(self, name):
+    def installed_version(self, name: str) -> str | None:
         result = self.host.run(f"rpm -q --qf '%{{VERSION}}-%{{RELEASE}}' {name}")
         return result.stdout if result.rc == 0 else None
 
-    def log_files(self):
+    def log_files(self) -> list[str]:
         return ["/var/log/dnf.log", "/var/log/dnf.rpm.log"]
 
 
-def newest_older_version(pm, name, than):
+def newest_older_version(pm: PackageManager, name: str, than: str) -> str | None:
     """The newest version of `name` in the repositories that is older than `than`."""
-    newest = None
+    newest: str | None = None
     for version in pm.available_versions(name):
         if pm.version_lt(version, than) and (newest is None or pm.version_lt(newest, version)):
             newest = version

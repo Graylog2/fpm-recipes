@@ -6,10 +6,13 @@ import re
 import secrets
 import socket
 import uuid
+from collections.abc import Callable
+from typing import Any
 
 import requests
+from testinfra.host import Host
 
-from .cell import wait_until
+from .cell import Cell, wait_until
 
 SERVER_CONF = "/etc/graylog/server/server.conf"
 API_PORT = 9000
@@ -19,7 +22,7 @@ ADMIN_USER = "admin"
 ADMIN_PASSWORD = "e2e-admin-password"
 
 
-def set_option(text, key, value):
+def set_option(text: str, key: str, value: str) -> str:
     """Sets `key = value` in a Graylog config file.
 
     Replaces the first line that sets the key, commented out or not, and
@@ -35,7 +38,7 @@ def set_option(text, key, value):
     return text
 
 
-def configure_server(cell, service="graylog", **options):
+def configure_server(cell: Cell, service: str = "graylog", **options: str) -> dict[str, str]:
     """Edits server.conf in place with the settings needed to run the server."""
     settings = {
         "password_secret": secrets.token_urlsafe(72),
@@ -52,7 +55,7 @@ def configure_server(cell, service="graylog", **options):
 
 
 class Api:
-    def __init__(self, base_url):
+    def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/") + "/api"
         self.session = requests.Session()
         # Talk to the published port directly, never through HTTP_PROXY etc.
@@ -60,49 +63,53 @@ class Api:
         self.session.auth = (ADMIN_USER, ADMIN_PASSWORD)
         self.session.headers.update({"X-Requested-By": "e2e-tests", "Accept": "application/json"})
 
-    def get(self, path, **kwargs):
+    def get(self, path: str, **kwargs: Any) -> requests.Response:
         resp = self.session.get(self.base_url + path, timeout=30, **kwargs)
         resp.raise_for_status()
         return resp
 
-    def post(self, path, body, **kwargs):
+    def post(self, path: str, body: object, **kwargs: Any) -> requests.Response:
         resp = self.session.post(self.base_url + path, json=body, timeout=30, **kwargs)
         resp.raise_for_status()
         return resp
 
-    def put(self, path, **kwargs):
+    def put(self, path: str, **kwargs: Any) -> requests.Response:
         resp = self.session.put(self.base_url + path, timeout=30, **kwargs)
         resp.raise_for_status()
         return resp
 
-    def wait_alive(self, timeout=300, check=None, diagnostics=None):
+    def wait_alive(
+        self,
+        timeout: float = 300,
+        check: Callable[[], None] | None = None,
+        diagnostics: Callable[[], str] | None = None,
+    ) -> None:
         """Waits until lbstatus is ALIVE.
 
         `check` is called on every poll and should raise if waiting is
         pointless (e.g. the service keeps crashing). `diagnostics` returns
         text that is added to the error on failure.
         """
-        def alive():
+
+        def alive() -> bool:
             if check:
                 check()
             # lbstatus is text/plain only; the session's JSON Accept header
             # would get "406 Not Acceptable".
-            resp = self.session.get(self.base_url + "/system/lbstatus", timeout=5,
-                                    headers={"Accept": "text/plain"})
+            resp = self.session.get(self.base_url + "/system/lbstatus", timeout=5, headers={"Accept": "text/plain"})
             if resp.status_code == 200 and "ALIVE" in resp.text:
                 return True
             # Raising makes the reason show up in the timeout error.
             raise RuntimeError(f"lbstatus: HTTP {resp.status_code} {resp.text.strip()[:200]!r}")
 
         try:
-            wait_until(alive, timeout, interval=3, message="Graylog lbstatus ALIVE",
-                       fatal=(ServiceFailed,))
+            wait_until(alive, timeout, interval=3, message="Graylog lbstatus ALIVE", fatal=(ServiceFailed,))
         except (TimeoutError, ServiceFailed) as e:
             if diagnostics:
                 raise type(e)(f"{e}\n{diagnostics()}") from None
             raise
 
-    def create_gelf_tcp_input(self):
+    def create_gelf_tcp_input(self) -> str:
         """Creates and starts a global GELF TCP input; returns its id."""
         body = {
             "title": "e2e GELF TCP",
@@ -119,10 +126,10 @@ class Api:
                 "tcp_keepalive": False,
             },
         }
-        input_id = self.post("/system/inputs", body).json()["id"]
+        input_id: str = self.post("/system/inputs", body).json()["id"]
 
-        def state():
-            states = self.get("/system/inputstates").json()["states"]
+        def state() -> str | None:
+            states: list[dict[str, str]] = self.get("/system/inputstates").json()["states"]
             return next((s["state"] for s in states if s["id"] == input_id), None)
 
         message = f"input {input_id} RUNNING"
@@ -137,11 +144,11 @@ class Api:
             wait_until(lambda: state() == "RUNNING", 60, message=message)
         return input_id
 
-    def input_exists(self, input_id):
+    def input_exists(self, input_id: str) -> bool:
         resp = self.session.get(f"{self.base_url}/system/inputs/{input_id}", timeout=30)
         return resp.status_code == 200
 
-    def find_message(self, field, value, timeout=120):
+    def find_message(self, field: str, value: str, timeout: float = 120) -> None:
         """Waits until a message with `field:value` is searchable."""
         body = {
             "query_string": {"type": "elasticsearch", "query_string": f'{field}:"{value}"'},
@@ -149,9 +156,10 @@ class Api:
             "fields_in_order": ["timestamp", "source", "message", field],
         }
 
-        def found():
-            resp = self.session.post(self.base_url + "/views/search/messages", json=body,
-                                     headers={"Accept": "text/csv"}, timeout=30)
+        def found() -> bool:
+            resp = self.session.post(
+                self.base_url + "/views/search/messages", json=body, headers={"Accept": "text/csv"}, timeout=30
+            )
             resp.raise_for_status()
             return value in resp.text
 
@@ -162,15 +170,15 @@ class ServiceFailed(AssertionError):
     pass
 
 
-def check_unit_healthy(host, unit, max_restarts=1):
+def check_unit_healthy(host: Host, unit: str, max_restarts: int = 1) -> None:
     """Raises ServiceFailed if `unit` has failed or keeps restarting."""
-    props = dict(line.split("=", 1) for line in host.run(
-        f"systemctl show -p ActiveState -p SubState -p NRestarts {unit}").stdout.split())
+    out = host.run(f"systemctl show -p ActiveState -p SubState -p NRestarts {unit}").stdout
+    props = dict(line.split("=", 1) for line in out.split())
     if props.get("ActiveState") == "failed" or int(props.get("NRestarts", 0)) > max_restarts:
         raise ServiceFailed(f"{unit} is not healthy: {props}")
 
 
-def unit_diagnostics(host, unit, log_file):
+def unit_diagnostics(host: Host, unit: str, log_file: str) -> str:
     """Status, journal and log tail of a unit, for error messages."""
     parts = []
     for title, cmd in (
@@ -183,7 +191,7 @@ def unit_diagnostics(host, unit, log_file):
     return "\n".join(parts)
 
 
-def send_gelf_tcp(address, port, field, value):
+def send_gelf_tcp(address: str, port: int, field: str, value: str) -> None:
     """Sends one GELF message with an additional field `_<field>`."""
     message = {
         "version": "1.1",
@@ -195,5 +203,5 @@ def send_gelf_tcp(address, port, field, value):
         sock.sendall(json.dumps(message).encode() + b"\0")
 
 
-def new_marker():
+def new_marker() -> str:
     return uuid.uuid4().hex

@@ -9,39 +9,65 @@ installed over it, the service is restarted and the result is checked.
 The steps run in order against one cell (graylog + mongodb + opensearch).
 """
 
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
+from testinfra.host import Host
 
 from harness import graylog, matrix
-from harness.cell import wait_until
-from harness.packages import find_package, newest_older_version, run
+from harness.cell import Cell, wait_until
+from harness.matrix import OsConfig, UpgradeFrom
+from harness.packages import PackageFile, PackageManager, find_package, newest_older_version, run
 from harness.repository import download_repository_package
 from harness.scenario import open_cell
 from harness.server import (
-    CONF, DATA_DIR, GROUP, LOG_DIR, NODE_ID, UNIT, USER, UUID_RE,
-    assert_mode, assert_not_world_accessible, unexpected_errors, unit_properties, wait_for_api,
+    CONF,
+    DATA_DIR,
+    GROUP,
+    LOG_DIR,
+    NODE_ID,
+    UNIT,
+    USER,
+    UUID_RE,
+    assert_mode,
+    assert_not_world_accessible,
+    unexpected_errors,
+    unit_properties,
+    wait_for_api,
 )
 
 PACKAGES = ["graylog-server", "graylog-enterprise"]
-CONFFILE_COPY_SUFFIXES = (".dpkg-dist", ".dpkg-old", ".dpkg-bak", ".dpkg-new",
-                          ".rpmnew", ".rpmsave", ".rpmorig")
+CONFFILE_COPY_SUFFIXES = (".dpkg-dist", ".dpkg-old", ".dpkg-bak", ".dpkg-new", ".rpmnew", ".rpmsave", ".rpmorig")
 
 
-def pytest_generate_tests(metafunc):
+class State(TypedDict, total=False):
+    """Values shared between the steps of one scenario run."""
+
+    previous_version: str
+    password_secret: str
+    api: graylog.Api
+    input_id: str
+    marker: str
+    node_id: str
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     """One scenario per package and `upgrade_from` entry of its Graylog line."""
     if metafunc.cls is not TestUpgrade:
         return
     config = metafunc.config
     os_name = config.getoption("--os")
     pkg_dir = Path(config.getoption("--pkg-dir"))
-    params, ids = [], []
+    params: list[tuple[str, UpgradeFrom | None]] = []
+    ids: list[str] = []
     for package in PACKAGES:
         found = None
         if os_name and pkg_dir.is_dir():
             found = find_package(pkg_dir, matrix.os_config(os_name).family, package)
         # Without a package file the scenario is skipped by the package_file fixture.
-        sources = matrix.line_config(found.line).upgrade_from if found else (None,)
+        sources: tuple[UpgradeFrom | None, ...] = matrix.line_config(found.line).upgrade_from if found else (None,)
         for source in sources:
             params.append((package, source))
             ids.append(f"{package}-{source.id if source else 'no-package'}")
@@ -49,32 +75,40 @@ def pytest_generate_tests(metafunc):
 
 
 @pytest.fixture(scope="class")
-def cell(request, package_file, upgrade_from):
-    yield from open_cell(request, f"s4-{package_file.name}-{upgrade_from.id}",
-                         ["graylog", "mongodb", "opensearch"], package_file.line)
+def cell(request: pytest.FixtureRequest, package_file: PackageFile, upgrade_from: UpgradeFrom) -> Iterator[Cell]:
+    yield from open_cell(
+        request, f"s4-{package_file.name}-{upgrade_from.id}", ["graylog", "mongodb", "opensearch"], package_file.line
+    )
 
 
 @pytest.fixture(scope="class")
-def host(cell):
+def host(cell: Cell) -> Host:
     return cell.host("graylog")
 
 
 @pytest.fixture(scope="class")
-def state(package, upgrade_from):
-    """Values shared between the steps of one scenario run."""
-    return {}
+def state(package: str, upgrade_from: UpgradeFrom) -> State:
+    """One per scenario run."""
+    return State()
 
 
 @pytest.fixture(scope="session")
-def repo_package_dir(tmp_path_factory):
+def repo_package_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tmp_path_factory.mktemp("repository-packages")
 
 
 @pytest.mark.incremental
 class TestUpgrade:
-
     @pytest.mark.action
-    def test_install_repository(self, cell, pm, os_config, package, upgrade_from, repo_package_dir):
+    def test_install_repository(
+        self,
+        cell: Cell,
+        pm: PackageManager,
+        os_config: OsConfig,
+        package: str,
+        upgrade_from: UpgradeFrom,
+        repo_package_dir: Path,
+    ) -> None:
         path = download_repository_package(upgrade_from.line, os_config.family, repo_package_dir)
         if path is None:
             pytest.skip(f"no repository package for Graylog {upgrade_from.line}")
@@ -82,11 +116,12 @@ class TestUpgrade:
         pm.install(cell.copy_to("graylog", path))
         pm.refresh()
         # Distinguishes a broken repository setup from "nothing older to upgrade from".
-        assert pm.available_versions(package), \
-            f"the Graylog {upgrade_from.line} repository offers no {package} package"
+        assert pm.available_versions(package), f"the Graylog {upgrade_from.line} repository offers no {package} package"
 
     @pytest.mark.action
-    def test_install_previous_release(self, pm, package_file, upgrade_from, state):
+    def test_install_previous_release(
+        self, pm: PackageManager, package_file: PackageFile, upgrade_from: UpgradeFrom, state: State
+    ) -> None:
         name, built = package_file.name, package_file.version
         version = upgrade_from.version or newest_older_version(pm, name, built)
         if version is None:
@@ -98,14 +133,14 @@ class TestUpgrade:
         state["previous_version"] = version
 
     @pytest.mark.action
-    def test_configure_and_start(self, cell, host, state):
+    def test_configure_and_start(self, cell: Cell, host: Host, state: State) -> None:
         settings = graylog.configure_server(cell, elasticsearch_hosts="http://opensearch:9200")
         state["password_secret"] = settings["password_secret"]
         run(host, f"systemctl enable --now {UNIT}")
         state["api"] = wait_for_api(cell, host)
 
     @pytest.mark.action
-    def test_ingest_message(self, cell, state):
+    def test_ingest_message(self, cell: Cell, state: State) -> None:
         api = state["api"]
         state["input_id"] = api.create_gelf_tcp_input()
         state["marker"] = marker = graylog.new_marker()
@@ -113,58 +148,61 @@ class TestUpgrade:
         graylog.send_gelf_tcp(address, port, "e2e_marker", marker)
         api.find_message("e2e_marker", marker)
 
-    def test_record_node_id(self, host, state):
+    def test_record_node_id(self, host: Host, state: State) -> None:
         node_id = host.file(NODE_ID).content_string.strip()
         assert UUID_RE.match(node_id), f"unexpected node-id {node_id!r}"
         state["node_id"] = node_id
 
     @pytest.mark.action
-    def test_upgrade(self, pm, package_file):
+    def test_upgrade(self, pm: PackageManager, package_file: PackageFile) -> None:
         pm.upgrade_from_file(package_file.container_path)
         assert pm.installed_version(package_file.name) == package_file.version
 
     @pytest.mark.action
-    def test_restart(self, cell, host, state):
+    def test_restart(self, cell: Cell, host: Host, state: State) -> None:
         # The packages don't restart the service on upgrade; admins do.
         run(host, f"systemctl restart {UNIT}")
         state["api"] = wait_for_api(cell, host)
 
-    def test_modified_config_kept_and_restricted(self, host, state):
+    def test_modified_config_kept_and_restricted(self, host: Host, state: State) -> None:
         assert state["password_secret"] in host.file(CONF).content_string, "config edits were lost"
         assert_mode(host, CONF, 0o640, "root", GROUP)
 
-    def test_conffile_copies_not_world_accessible(self, host):
+    def test_conffile_copies_not_world_accessible(self, host: Host) -> None:
         for suffix in CONFFILE_COPY_SUFFIXES:
             if host.file(CONF + suffix).exists:
                 assert_not_world_accessible(host, CONF + suffix)
 
-    def test_data_and_log_directories(self, host):
+    def test_data_and_log_directories(self, host: Host) -> None:
         assert_mode(host, DATA_DIR, 0o750, USER, GROUP)
         assert_mode(host, LOG_DIR, 0o750, USER, GROUP)
 
-    def test_node_id_kept(self, host, state):
+    def test_node_id_kept(self, host: Host, state: State) -> None:
         assert host.file(NODE_ID).content_string.strip() == state.get("node_id")
 
-    def test_service_enabled_and_settings(self, host):
+    def test_service_enabled_and_settings(self, host: Host) -> None:
         service = host.service(UNIT)
         assert service.is_enabled
         assert service.is_running
-        assert unit_properties(host, "User", "Group", "UMask") == {
-            "User": USER, "Group": GROUP, "UMask": "0027"}
+        assert unit_properties(host, "User", "Group", "UMask") == {"User": USER, "Group": GROUP, "UMask": "0027"}
 
-    def test_data_survived(self, state):
+    def test_data_survived(self, state: State) -> None:
         api = state["api"]
         assert api.input_exists(state["input_id"]), "GELF input is gone"
         api.find_message("e2e_marker", state["marker"], timeout=60)
 
-    def test_ingest_after_upgrade(self, cell, state):
+    def test_ingest_after_upgrade(self, cell: Cell, state: State) -> None:
         marker = graylog.new_marker()
         address, port = cell.port("graylog", graylog.GELF_PORT)
+
+        def send() -> bool:
+            graylog.send_gelf_tcp(address, port, "e2e_marker", marker)
+            return True
+
         # The input is relaunched after the restart; retry until it accepts.
-        wait_until(lambda: graylog.send_gelf_tcp(address, port, "e2e_marker", marker) or True,
-                           60, message="GELF input accepting connections")
+        wait_until(send, 60, message="GELF input accepting connections")
         state["api"].find_message("e2e_marker", marker)
 
-    def test_no_errors_in_server_log(self, host):
+    def test_no_errors_in_server_log(self, host: Host) -> None:
         errors = unexpected_errors(host.file(f"{LOG_DIR}/server.log").content_string)
         assert errors == [], f"{len(errors)} unexpected ERROR entries in server.log:\n" + "\n".join(errors)

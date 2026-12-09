@@ -1,6 +1,7 @@
 """Access to matrix.yml."""
 
 from dataclasses import dataclass
+from typing import Any
 
 import yaml
 
@@ -19,7 +20,7 @@ class UpgradeFrom:
     version: str | None = None  # None: latest release of the line
 
     @property
-    def id(self):
+    def id(self) -> str:
         return f"from-{self.line}" + (f"-{self.version}" if self.version else "")
 
 
@@ -28,22 +29,23 @@ class LineConfig:
     line: str
     mongodb: str
     opensearch: str
-    upgrade_from: tuple  # of UpgradeFrom
+    upgrade_from: tuple[UpgradeFrom, ...]
 
 
-def _load():
+def _load() -> dict[str, Any]:
     with open(SUITE_DIR / "matrix.yml") as f:
-        return yaml.safe_load(f)
+        data: dict[str, Any] = yaml.safe_load(f)
+    return data
 
 
-def os_config(name):
+def os_config(name: str) -> OsConfig:
     oses = _load()["os"]
     if name not in oses:
         raise ValueError(f"Unknown OS {name!r}, known: {', '.join(sorted(oses))}")
     return OsConfig(name=name, family=oses[name]["family"])
 
 
-def line_config(line):
+def line_config(line: str) -> LineConfig:
     lines = _load()["lines"]
     if line not in lines:
         raise ValueError(f"Graylog line {line!r} missing in matrix.yml, known: {', '.join(sorted(lines))}")
@@ -56,7 +58,7 @@ def line_config(line):
     )
 
 
-def _upgrade_from(entry):
+def _upgrade_from(entry: object) -> UpgradeFrom:
     """`"7.2"` means the latest 7.2 release, `{"7.2": "7.2.1-1"}` pins one."""
     if isinstance(entry, dict):
         ((line, version),) = entry.items()
