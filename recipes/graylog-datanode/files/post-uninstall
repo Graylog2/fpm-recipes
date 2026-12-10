@@ -25,7 +25,10 @@ case "$1" in
 	# RPM based systems
 	0)
 		# Removal
-		remove_data="true"
+		# RPM can't differentiate between removal and purge, so we don't
+		# remove anything to make sure users don't lose their node-id
+		# (the data directory is never removed). Same as graylog-server.
+		remove_data="false"
 		;;
 	1)
 		# Upgrade
