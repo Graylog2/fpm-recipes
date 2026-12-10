@@ -140,7 +140,9 @@ class TestDatanodeFreshInstall:
         run(server_host, f"systemctl enable --now {server.UNIT}")
         # The server only becomes ALIVE once it reaches the data node's
         # OpenSearch, which needs the certificates the server provisions.
-        api = server.wait_for_api(cell, server_host, timeout=600)
+        api = server.wait_for_api(
+            cell, server_host, timeout=600, extra_diagnostics=lambda: datanode.error_diagnostics(host)
+        )
         state["api"] = api
         state["datanode"] = datanode.wait_available(api, host)
 
@@ -207,7 +209,10 @@ class TestDatanodeFreshInstall:
         if os_config.family != "deb":
             pytest.skip("RPM has no purge")
         datanode_pm.purge(package_file.name)
-        for path in (DATA_DIR, LOG_DIR, NODE_ID, CONF):
+        for path in (LOG_DIR, NODE_ID, CONF):
             assert not host.file(path).exists, f"{path} still exists after purge"
+        # Unlike the server, the data node keeps its data (the OpenSearch
+        # indices) on purge, owned by the deleted user's UID.
+        assert host.file(f"{DATA_DIR}/opensearch/data").is_directory, "data removed on purge"
         assert not host.user(USER).exists
         assert not host.group(GROUP).exists

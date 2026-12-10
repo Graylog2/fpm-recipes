@@ -28,7 +28,9 @@ x-systemd: &systemd
   tmpfs:
     - /run
     - /run/lock
-    - /tmp
+    # Docker mounts tmpfs noexec by default; real hosts' /tmp is exec. The
+    # data node's OpenSearch tools load a JNI library (bc-fips) from /tmp.
+    - /tmp:exec
   environment:
     container: docker
   labels:

@@ -37,7 +37,9 @@ server, arm64, a VM lane.
    and kept on upgrade; user edits to conffiles survive upgrades;
    `.dpkg-dist`/`.rpmnew` appear as expected; `.dpkg-old`/`.rpmsave` backups
    lose world access; remove keeps data, purge (deb) removes data, node-id,
-   user and group.
+   user and group. Exception: purging `graylog-datanode` keeps its data
+   directory (OpenSearch indices, owned by the deleted user's UID); this is
+   the package's long-standing behaviour.
 2. **Service level** — `systemctl enable --now` works, unit reaches `active`,
    `GET /api/system/lbstatus` returns `ALIVE`, no errors in the journal.
 3. **Data continuity** — create one GELF input, ingest one message before the

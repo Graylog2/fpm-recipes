@@ -1,7 +1,7 @@
 """Shared expectations for graylog-server/graylog-enterprise scenarios."""
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from testinfra.host import Host
 
@@ -62,17 +62,20 @@ def _level(entry: str) -> str | None:
     return match.group(1) if match else None
 
 
-def unexpected_errors(log_text: str, allowed: Iterable[re.Pattern[str]] = ALLOWED_ERRORS) -> list[str]:
-    """Summaries of ERROR/FATAL entries in a log that aren't allowed.
+def error_entries(log_text: str, allowed: Iterable[re.Pattern[str]] = ALLOWED_ERRORS) -> list[str]:
+    """ERROR/FATAL entries in a log that aren't allowed, with their stack traces.
 
     Works for server.log and datanode.log, which share the entry format.
     """
     allowed = list(allowed)
     return [
-        summarize(e)
-        for e in log_entries(log_text)
-        if _level(e) in ("ERROR", "FATAL") and not any(a.search(e) for a in allowed)
+        e for e in log_entries(log_text) if _level(e) in ("ERROR", "FATAL") and not any(a.search(e) for a in allowed)
     ]
+
+
+def unexpected_errors(log_text: str, allowed: Iterable[re.Pattern[str]] = ALLOWED_ERRORS) -> list[str]:
+    """Summaries of the entries error_entries() returns."""
+    return [summarize(e) for e in error_entries(log_text, allowed)]
 
 
 def assert_mode(host: Host, path: str, mode: int, user: str, group: str) -> None:
@@ -94,12 +97,19 @@ def unit_properties(host: Host, *names: str, unit: str = UNIT) -> dict[str, str]
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
 
-def wait_for_api(cell: Cell, host: Host, timeout: float = 300) -> graylog.Api:
-    """Waits until the server API is ALIVE; fails early if the unit crashes."""
+def wait_for_api(
+    cell: Cell, host: Host, timeout: float = 300, extra_diagnostics: Callable[[], str] | None = None
+) -> graylog.Api:
+    """Waits until the server API is ALIVE; fails early if the unit crashes.
+
+    `extra_diagnostics` adds text to the error on failure, e.g. from a host
+    the server depends on.
+    """
+
+    def diagnostics() -> str:
+        text = graylog.unit_diagnostics(host, UNIT, f"{LOG_DIR}/server.log")
+        return f"{text}\n{extra_diagnostics()}" if extra_diagnostics else text
+
     api = graylog.Api(cell.url("graylog", graylog.API_PORT))
-    api.wait_alive(
-        timeout=timeout,
-        check=lambda: graylog.check_unit_healthy(host, UNIT),
-        diagnostics=lambda: graylog.unit_diagnostics(host, UNIT, f"{LOG_DIR}/server.log"),
-    )
+    api.wait_alive(timeout=timeout, check=lambda: graylog.check_unit_healthy(host, UNIT), diagnostics=diagnostics)
     return api

@@ -4,7 +4,7 @@ import re
 
 from testinfra.host import Host
 
-from . import graylog
+from . import graylog, server
 from .cell import Cell, wait_until
 from .packages import run
 
@@ -17,7 +17,12 @@ CONF = "/etc/graylog/datanode/datanode.conf"
 NODE_ID = "/etc/graylog/datanode/node-id"
 UNIT = "graylog-datanode"
 # Created by the package for the managed OpenSearch.
-OPENSEARCH_DIRS = (f"{DATA_DIR}/opensearch/config", f"{DATA_DIR}/opensearch/data", f"{LOG_DIR}/opensearch")
+OPENSEARCH_DIRS = (
+    f"{DATA_DIR}/opensearch",
+    f"{DATA_DIR}/opensearch/config",
+    f"{DATA_DIR}/opensearch/data",
+    f"{LOG_DIR}/opensearch",
+)
 
 # Errors in datanode.log that are expected in the test environment and
 # unrelated to packaging. Matched against the whole entry like the server's.
@@ -53,6 +58,21 @@ def wait_available(api: graylog.Api, host: Host, timeout: float = 300) -> dict[s
         return wait_until(available, timeout, interval=3, message="data node AVAILABLE", fatal=(graylog.ServiceFailed,))
     except (TimeoutError, graylog.ServiceFailed) as e:
         raise type(e)(f"{e}\n{graylog.unit_diagnostics(host, UNIT, LOG_FILE)}") from None
+
+
+def error_diagnostics(host: Host, limit: int = 3, lines: int = 15) -> str:
+    """The first unexpected ERROR entries of datanode.log, shortened, for error messages.
+
+    The data node keeps running when its OpenSearch fails, so the cause is
+    only in the log, often far above its tail.
+    """
+    log = host.file(LOG_FILE)
+    if not log.exists:
+        return f"--- {LOG_FILE} errors ---\n(missing)"
+    errors = server.error_entries(log.content_string, ALLOWED_ERRORS)
+    shown = ["\n".join(e.splitlines()[:lines]) for e in errors[:limit]]
+    more = [f"... {len(errors) - limit} more"] if len(errors) > limit else []
+    return "\n".join([f"--- {LOG_FILE} errors ---", *(shown or ["(none)"]), *more])
 
 
 def unit_processes(host: Host) -> list[str]:
