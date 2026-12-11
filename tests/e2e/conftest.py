@@ -106,6 +106,12 @@ def host_ready(os_config: matrix.OsConfig) -> None:
     build_images(os_config.name)
 
 
+@pytest.fixture(scope="session")
+def repo_package_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Where downloaded graylog-<line>-repository packages are cached."""
+    return tmp_path_factory.mktemp("repository-packages")
+
+
 @pytest.fixture(scope="class")
 def package_file(os_config: matrix.OsConfig, pkg_dir: Path, package: str) -> PackageFile:
     """The package file under test for the class parameter `package`."""

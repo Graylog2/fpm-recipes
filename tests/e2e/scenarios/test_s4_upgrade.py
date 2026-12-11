@@ -3,8 +3,9 @@
 For every line in the matrix's `upgrade_from`, the newest release of that line
 that is older than the package under test is installed from the public
 repository (via the graylog-<line>-repository package, as documented),
-configured, started and fed a message. Then the package under test is
-installed over it, the service is restarted and the result is checked.
+configured, started and fed a message. Then it is upgraded to the package
+under test as documented (stop the service, install, start) and the result is
+checked.
 
 The steps run in order against one cell (graylog + mongodb + opensearch).
 """
@@ -19,9 +20,9 @@ from testinfra.host import Host
 from harness import graylog, matrix
 from harness.cell import Cell
 from harness.matrix import OsConfig, UpgradeFrom
-from harness.packages import PackageFile, PackageManager, find_package, newest_older_version, run
-from harness.repository import download_repository_package
-from harness.scenario import open_cell
+from harness.packages import CONFFILE_COPY_SUFFIXES, PackageFile, PackageManager, run
+from harness.repository import download_repository_package, install_repository, previous_release
+from harness.scenario import open_cell, upgrade_parameters
 from harness.server import (
     CONF,
     DATA_DIR,
@@ -39,7 +40,6 @@ from harness.server import (
 )
 
 PACKAGES = ["graylog-server", "graylog-enterprise"]
-CONFFILE_COPY_SUFFIXES = (".dpkg-dist", ".dpkg-old", ".dpkg-bak", ".dpkg-new", ".rpmnew", ".rpmsave", ".rpmorig")
 
 
 class State(TypedDict, total=False):
@@ -57,27 +57,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     """One scenario per package and `upgrade_from` entry of its Graylog line."""
     if metafunc.cls is not TestUpgrade:
         return
-    config = metafunc.config
-    os_name = config.getoption("--os")
-    pkg_dir = Path(config.getoption("--pkg-dir"))
-    params: list[tuple[str, UpgradeFrom | None]] = []
-    ids: list[str] = []
-    for package in PACKAGES:
-        # Without a package file the scenario is skipped by the package_file
-        # fixture. Configuration errors (unknown OS or line, several package
-        # files) are left to the fixtures too, so they fail this scenario
-        # only instead of aborting the collection of the whole session.
-        sources: tuple[UpgradeFrom | None, ...] = (None,)
-        if os_name and pkg_dir.is_dir():
-            try:
-                found = find_package(pkg_dir, matrix.os_config(os_name).family, package)
-                if found:
-                    sources = matrix.line_config(found.line).upgrade_from
-            except (RuntimeError, ValueError):
-                pass
-        for source in sources:
-            params.append((package, source))
-            ids.append(f"{package}-{source.id if source else 'no-package'}")
+    params, ids = upgrade_parameters(metafunc.config, PACKAGES)
     metafunc.parametrize(["package", "upgrade_from"], params, ids=ids, scope="class")
 
 
@@ -100,11 +80,6 @@ def state(package: str, upgrade_from: UpgradeFrom) -> State:
     return State()
 
 
-@pytest.fixture(scope="session")
-def repo_package_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return tmp_path_factory.mktemp("repository-packages")
-
-
 @pytest.mark.incremental
 class TestUpgrade:
     @pytest.mark.action
@@ -120,9 +95,7 @@ class TestUpgrade:
         path = download_repository_package(upgrade_from.line, os_config.family, repo_package_dir)
         if path is None:
             pytest.skip(f"no repository package for Graylog {upgrade_from.line}")
-        pm.install_https_prerequisites()
-        pm.install(cell.copy_to("graylog", path))
-        pm.refresh()
+        install_repository(cell, "graylog", pm, path)
         # Distinguishes a broken repository setup from "nothing older to upgrade from".
         assert pm.available_versions(package), f"the Graylog {upgrade_from.line} repository offers no {package} package"
 
@@ -130,14 +103,9 @@ class TestUpgrade:
     def test_install_previous_release(
         self, pm: PackageManager, package_file: PackageFile, upgrade_from: UpgradeFrom, state: State
     ) -> None:
-        name, built = package_file.name, package_file.version
-        version = upgrade_from.version or newest_older_version(pm, name, built)
-        if version is None:
-            pytest.skip(f"no {name} release older than {built} in the {upgrade_from.line} repository")
-        if not pm.version_lt(version, built):
-            pytest.skip(f"pinned {name} {version} is not older than {built}")
-        pm.install_version(name, version)
-        assert pm.installed_version(name) == version
+        version = previous_release(pm, package_file, upgrade_from)
+        pm.install_version(package_file.name, version)
+        assert pm.installed_version(package_file.name) == version
         state["previous_version"] = version
 
     @pytest.mark.action
@@ -162,14 +130,16 @@ class TestUpgrade:
         state["node_id"] = node_id
 
     @pytest.mark.action
-    def test_upgrade(self, pm: PackageManager, package_file: PackageFile) -> None:
+    def test_upgrade(self, pm: PackageManager, host: Host, package_file: PackageFile) -> None:
+        # The documented procedure stops the service before the upgrade.
+        run(host, f"systemctl stop {UNIT}")
         pm.upgrade_from_file(package_file.container_path)
         assert pm.installed_version(package_file.name) == package_file.version
 
     @pytest.mark.action
-    def test_restart(self, cell: Cell, host: Host, state: State) -> None:
-        # The packages don't restart the service on upgrade; admins do.
-        run(host, f"systemctl restart {UNIT}")
+    def test_start(self, cell: Cell, host: Host, state: State) -> None:
+        # The packages don't start the service on upgrade; admins do.
+        run(host, f"systemctl start {UNIT}")
         state["api"] = wait_for_api(cell, host)
 
     def test_modified_config_kept_and_restricted(self, host: Host, state: State) -> None:

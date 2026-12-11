@@ -81,8 +81,8 @@ MongoDB and OpenSearch versions are pinned per Graylog line in `matrix.yml`
 Graylog's own CI. OpenSearch runs single-node with the security plugin
 disabled.
 
-In the datanode cell, upgrades follow the documented order; if none is
-documented, server first, then data node.
+In the datanode cell, upgrades follow the documented order: server first,
+then data node, both on the same release.
 
 ### Lifecycle
 
@@ -103,7 +103,11 @@ documented, server first, then data node.
 
 No third-party systemd images (geerlingguy, jrei): we control exactly what is
 preinstalled, so missing package dependencies (`uuid-runtime`, `adduser`, …)
-are caught.
+are caught. Exception: the ubuntu2404 image preinstalls `apparmor`, as real
+hosts have it, so the AppArmor profile deployment of `graylog-enterprise`
+(deb only) is exercised.
+
+The images are rebuilt once per test session.
 
 ### Container privileges
 
@@ -138,7 +142,20 @@ data node) up front and fails with a clear message.
   ambiguous is an error.
 - **"From" versions:** install the `graylog-X.Y-repository` package from
   packages.graylog2.org, then `apt install graylog-server=<ver>` /
-  `dnf install graylog-server-<ver>`.
+  `dnf install graylog-server-<ver>`. `<ver>` is the newest version in the
+  line's repository that is older than the build (a line's repository may
+  already publish the version being built); the scenario is skipped only if
+  no older version exists. On deb, `ca-certificates` is installed before the
+  repository package (the documented wget path has it, minimal images don't),
+  followed by `apt-get update`.
+- **Upgrade:** as documented
+  ([Upgrade Graylog](https://go2docs.graylog.org/current/upgrading_graylog/upgrading_graylog.html)):
+  stop the service, install the new package, start the service; the server
+  before the data node. A single data node gets the documented "restart
+  upgrade", not the rolling upgrade in the web interface (three or more data
+  nodes only). deb upgrades run with `--force-confdef --force-confold`, so the
+  modified conffile is kept; rpm keeps `%config(noreplace)` files and writes
+  `.rpmnew`.
 
 ## Server → enterprise switch
 

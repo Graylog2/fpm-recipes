@@ -17,6 +17,10 @@ _RPM_RE = re.compile(r"^(?P<name>[a-z0-9.+-]+?)-(?P<version>\d[^-]*-[^-]+)\.(?P<
 
 CONTAINER_PKG_DIR = "/packages"
 
+# Copies of a config file that dpkg and rpm create next to it on upgrades
+# and removals.
+CONFFILE_COPY_SUFFIXES = (".dpkg-dist", ".dpkg-old", ".dpkg-bak", ".dpkg-new", ".rpmnew", ".rpmsave", ".rpmorig")
+
 DATA_FILE = Path(__file__).resolve().parents[3] / "recipes" / "data.yml"
 
 

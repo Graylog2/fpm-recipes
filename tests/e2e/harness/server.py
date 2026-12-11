@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Callable, Iterable
+from datetime import datetime
 
 from testinfra.host import Host
 
@@ -49,6 +50,16 @@ def log_entries(text: str) -> list[str]:
         else:
             entries[-1] += "\n" + line
     return entries
+
+
+def entry_time(entry: str) -> datetime | None:
+    """The timestamp of a log entry (UTC, timezone-aware), if it has one."""
+    if not ENTRY_START_RE.match(entry):
+        return None
+    try:
+        return datetime.fromisoformat(entry.split(" ", 1)[0])
+    except ValueError:
+        return None
 
 
 def summarize(entry: str) -> str:

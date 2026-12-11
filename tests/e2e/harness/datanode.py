@@ -1,6 +1,7 @@
 """Shared expectations for graylog-datanode scenarios."""
 
 import re
+from datetime import UTC, datetime
 
 from testinfra.host import Host
 
@@ -28,6 +29,18 @@ OPENSEARCH_DIRS = (
 # unrelated to packaging. Matched against the whole entry like the server's.
 ALLOWED_ERRORS: list[re.Pattern[str]] = []
 
+# Server errors while the data node is down: connection refused while it is
+# stopped, 503 while its OpenSearch starts. Several components report them
+# (ClusterAdapterOS, IndexFieldTypePollerPeriodical, ...), some only in the
+# stack trace, so any entry naming the data node's OpenSearch counts.
+UNREACHABLE_ERROR = re.compile(rf"https://{SERVICE}:9200\b")
+
+
+def unreachable_while_down(entry: str, downtime: tuple[datetime, datetime]) -> bool:
+    """Whether a server.log entry is the server failing to reach the data node during `downtime`."""
+    logged = server.entry_time(entry)
+    return bool(UNREACHABLE_ERROR.search(entry)) and logged is not None and downtime[0] <= logged <= downtime[1]
+
 
 def configure_datanode(cell: Cell, password_secret: str, **options: str) -> dict[str, str]:
     """Edits datanode.conf in place with the settings needed to join the server.
@@ -39,20 +52,36 @@ def configure_datanode(cell: Cell, password_secret: str, **options: str) -> dict
     return settings
 
 
-def wait_available(api: graylog.Api, host: Host, timeout: float = 300) -> dict[str, object]:
+def wait_available(
+    api: graylog.Api, host: Host, timeout: float = 300, since: datetime | None = None
+) -> dict[str, object]:
     """Waits until the server reports a data node as AVAILABLE and returns it.
 
-    Fails early if the data node unit crashes.
+    With `since` (timezone-aware), the data node must have reported to the
+    server after that time: after a restart, the server still lists the
+    status the previous process reported. Fails early if the data node unit
+    crashes.
     """
+
+    def reported_since(node: dict[str, object]) -> bool:
+        if since is None:
+            return True
+        last_seen = node.get("last_seen")
+        if not isinstance(last_seen, str):
+            return False
+        seen = datetime.fromisoformat(last_seen)
+        # Graylog reports UTC.
+        return (seen if seen.tzinfo else seen.replace(tzinfo=UTC)) > since
 
     def available() -> dict[str, object]:
         graylog.check_unit_healthy(host, UNIT)
         nodes = api.datanodes()
         for node in nodes:
-            if node.get("datanode_status") == "AVAILABLE":
+            if node.get("datanode_status") == "AVAILABLE" and reported_since(node):
                 return node
         # Raising makes the states show up in the timeout error.
-        raise RuntimeError(f"data nodes: {[(n.get('hostname'), n.get('datanode_status')) for n in nodes]}")
+        states = [(n.get("hostname"), n.get("datanode_status"), n.get("last_seen")) for n in nodes]
+        raise RuntimeError(f"data nodes (hostname, status, last_seen): {states}")
 
     try:
         return wait_until(available, timeout, interval=3, message="data node AVAILABLE", fatal=(graylog.ServiceFailed,))
