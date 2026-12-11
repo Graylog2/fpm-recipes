@@ -2,11 +2,18 @@
 
 set -e
 
+# graylog-server and graylog-enterprise use these scripts and the same
+# service. They conflict, so switching from one to the other removes the
+# installed one. The service must stay enabled for its replacement.
 stopping="false"
+disabling="false"
 
 case "$1" in
 	# DEB based systems
 	remove)
+		# Don't disable: apt removes the package before it unpacks a
+		# replacement, so this can't tell a switch from a removal. The
+		# post-uninstall script disables the service on purge instead.
 		stopping="true"
 		;;
 	upgrade)
@@ -16,8 +23,12 @@ case "$1" in
 		;;
 	# RPM based systems
 	0)
-		# Removal
+		# Removal. "dnf swap" installs the replacement first, so both are
+		# installed while the replaced package is removed.
 		stopping="true"
+		if ! { rpm -q --quiet graylog-server && rpm -q --quiet graylog-enterprise; }; then
+			disabling="true"
+		fi
 		;;
 	1)
 		# Upgrade
@@ -39,6 +50,8 @@ if [ "$stopping" = "false" ]; then
 fi
 
 systemctl --no-reload stop graylog-server.service >/dev/null 2>&1 || true
-systemctl disable graylog-server>/dev/null 2>&1 || true
+if [ "$disabling" = "true" ]; then
+	systemctl disable graylog-server >/dev/null 2>&1 || true
+fi
 
 exit 0

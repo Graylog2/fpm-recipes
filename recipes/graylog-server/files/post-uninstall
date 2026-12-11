@@ -10,6 +10,14 @@ apparmor_profile="/etc/apparmor.d/graylog-headless-shell"
 
 remove_data="false"
 remove_apparmor="false"
+disable_service="false"
+
+# Whether graylog-server or graylog-enterprise is installed. Both use these
+# scripts and share the service, data, node-id and user. They conflict, so
+# while one of them is purged, an installed one is its replacement.
+graylog_server_package_installed() {
+	dpkg-query -W -f '${db:Status-Status}\n' graylog-server graylog-enterprise 2>/dev/null | grep -qx installed
+}
 
 case "$1" in
 	# DEB based systems
@@ -19,8 +27,14 @@ case "$1" in
 		;;
 
 	purge)
-		remove_data="true"
-		remove_apparmor="true"
+		# A switch to graylog-enterprise (or back) leaves the replaced
+		# package in the "config-files" state. Purging it must not touch
+		# the installed replacement.
+		if ! graylog_server_package_installed; then
+			remove_data="true"
+			remove_apparmor="true"
+			disable_service="true"
+		fi
 		;;
 
 	upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
@@ -49,6 +63,15 @@ if [ "$remove_apparmor" = "true" ] && [ -f "$apparmor_profile" ]; then
 		apparmor_parser -R "$apparmor_profile" || true
 	fi
 	rm -f "$apparmor_profile"
+fi
+
+if [ "$disable_service" = "true" ]; then
+	# The unit file is gone since the removal, "systemctl disable" can't
+	# find it anymore. (See pre-uninstall.)
+	rm -f /etc/systemd/system/multi-user.target.wants/graylog-server.service
+	if command -v systemctl >/dev/null 2>&1; then
+		systemctl daemon-reload >/dev/null 2>&1 || true
+	fi
 fi
 
 if [ "$remove_data" = "true" ]; then
