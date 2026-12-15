@@ -1,0 +1,88 @@
+# Containers for the OS package end-to-end tests. See README.md.
+#
+# Requires Docker Engine >= 28 on a cgroup v2 host (writable-cgroups).
+# Always run with "-f <this file> --project-directory <this dir>" because a
+# COMPOSE_FILE in the environment would otherwise take precedence.
+#
+# Variables (set by the test harness):
+#   E2E_OS                  OS image to use for the systemd hosts (images/<os>)
+#   E2E_PKG_DIR             Absolute path of the packages under test
+#   E2E_MONGODB_VERSION     MongoDB image tag
+#   E2E_OPENSEARCH_VERSION  OpenSearch image tag
+#
+# Profiles select the search backend of the "graylog" host; at most one is
+# active per cell (COMPOSE_PROFILES, set by the harness):
+#   opensearch  plain OpenSearch container + MongoDB
+#   datanode    graylog-datanode systemd host + MongoDB
+# Cells without a backend (repository, no systemd) activate no profile and
+# start only the "graylog" host.
+# Services labelled e2e.systemd-host are systemd hosts the harness waits for
+# and collects journals from.
+
+x-systemd: &systemd
+  image: e2e-systemd-${E2E_OS:?E2E_OS must be set}
+  build: images/${E2E_OS:?E2E_OS must be set}
+  cgroup: private
+  security_opt:
+    - writable-cgroups=true
+  stop_signal: SIGRTMIN+3
+  stop_grace_period: 30s
+  tmpfs:
+    - /run
+    - /run/lock
+    # Docker mounts tmpfs noexec by default; real hosts' /tmp is exec. The
+    # data node's OpenSearch tools load a JNI library (bc-fips) from /tmp.
+    - /tmp:exec
+  environment:
+    container: docker
+  labels:
+    e2e.systemd-host: "true"
+  volumes:
+    # Defaults to this directory so the file also works without packages.
+    - ${E2E_PKG_DIR:-.}:/packages:ro
+
+services:
+  # Systemd host for graylog-server/graylog-enterprise. Cells without a
+  # backend install their package under test here: graylog-repository, or
+  # graylog-datanode without systemd.
+  graylog:
+    <<: *systemd
+    hostname: graylog
+    ports:
+      - 127.0.0.1::9000    # REST API
+      - 127.0.0.1::12201   # GELF TCP input used for data continuity checks
+
+  # Systemd host for graylog-datanode.
+  datanode:
+    <<: *systemd
+    hostname: datanode
+    profiles: [datanode]
+    ulimits:
+      # The unit sets LimitNOFILE=65535, which needs a hard limit at least as high.
+      nofile: { soft: 65536, hard: 65536 }
+
+  mongodb:
+    image: mongo:${E2E_MONGODB_VERSION:-7.0}
+    profiles: [opensearch, datanode]
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping').ok"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  opensearch:
+    image: opensearchproject/opensearch:${E2E_OPENSEARCH_VERSION:-2.19.3}
+    profiles: [opensearch]
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+      action.auto_create_index: "false"
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    healthcheck:
+      test: [CMD-SHELL, "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=1s' >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 90

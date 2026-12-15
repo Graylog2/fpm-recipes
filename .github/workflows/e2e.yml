@@ -1,0 +1,236 @@
+# OS package end-to-end tests, see tests/e2e/README.md.
+#
+# Builds the packages of this branch (or takes the newest snapshot build of
+# Graylog server, enterprise and data node from the nightly builds API) and
+# runs the scenarios on every OS in tests/e2e/matrix.yml, one job per OS.
+# Jenkins remains the release build system.
+#
+# - The builder images on ghcr.io are private: their packages must grant this
+#   repository access for the GITHUB_TOKEN login to work.
+# - Manual runs need a workflow file of the same name on the default branch.
+# - No schedule: GitHub only runs schedules from the default branch, so a
+#   nightly run on release branches needs a workflow there that dispatches
+#   this one per branch.
+# - Snapshot versions sort below the line's pre-releases, so the upgrades
+#   from the same line find no older release and skip.
+
+name: e2e
+
+on:
+  pull_request:
+    paths:
+      - "recipes/**"
+      - "scripts/build-pkg"
+      - "tests/e2e/**"
+      - ".github/workflows/e2e.yml"
+
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: >-
+          build: build all packages of the branch. snapshot: test the newest
+          snapshot build of the branch's line (server, enterprise, data node
+          from downloads.graylog.org/nightly-builds); only the repository
+          package is built.
+        type: choice
+        options: [build, snapshot]
+        default: build
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and type check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: tests/e2e/uv.lock
+
+      - run: uv run --directory tests/e2e ruff format --check
+
+      - run: uv run --directory tests/e2e ruff check
+
+      - run: uv run --directory tests/e2e mypy
+
+  build:
+    name: Build ${{ matrix.package }} (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    permissions:
+      contents: read
+      packages: read # the builder images on ghcr.io
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # Snapshot builds have no repository package.
+        package: >-
+          ${{ fromJSON(inputs.packages == 'snapshot'
+          && '["graylog-repository"]'
+          || '["graylog-server", "graylog-enterprise", "graylog-datanode", "graylog-repository"]') }}
+        target: [deb, rpm]
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The downloaded Graylog tarballs, the same for deb and rpm. Both
+      # targets' jobs may try to save it; the second one only warns.
+      - uses: actions/cache@v6
+        with:
+          path: .fpm-downloads
+          key: fpm-downloads-${{ matrix.package }}-${{ hashFiles('recipes/data.yml') }}
+          restore-keys: fpm-downloads-${{ matrix.package }}-
+
+      - name: Build
+        env:
+          PACKAGE: ${{ matrix.package }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          case "$TARGET" in
+            deb) image=ghcr.io/graylog2/fpm-recipes-builder-ubuntu2004:latest ;;
+            rpm) image=ghcr.io/graylog2/fpm-recipes-builder-alma9:latest ;;
+          esac
+          arch=amd64
+          [ "$PACKAGE" = graylog-repository ] && arch=all
+          mkdir -p .fpm-downloads target
+          # Same mounts as the Vagrantfile; build-pkg -C runs fpm-cook directly.
+          docker run --rm \
+            -v "$PWD:/vagrant" \
+            -v "$PWD/.fpm-downloads:/tmp/fpm-cook/downloads" \
+            "$image" \
+            /vagrant/scripts/build-pkg -C -a "$arch" -p "$PACKAGE" -t "$TARGET" -o target
+          ls -l target
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-${{ matrix.package }}-${{ matrix.target }}
+          path: target/*.${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 7
+
+  snapshot:
+    name: Download snapshot packages
+    if: ${{ inputs.packages == 'snapshot' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: tests/e2e/uv.lock
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      # The line is version_major in recipes/data.yml; fails if the API has
+      # no snapshot build of it.
+      - name: Download
+        working-directory: tests/e2e
+        run: |
+          uv run python -m harness.snapshots --family deb --dest "$RUNNER_TEMP/snapshots/deb"
+          uv run python -m harness.snapshots --family rpm --dest "$RUNNER_TEMP/snapshots/rpm"
+          ls -l "$RUNNER_TEMP"/snapshots/*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-snapshot-deb
+          path: ${{ runner.temp }}/snapshots/deb
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0 # packages are compressed already
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-snapshot-rpm
+          path: ${{ runner.temp }}/snapshots/rpm
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  test:
+    name: Test on ${{ matrix.os }}
+    needs: [build, snapshot]
+    # snapshot is skipped unless requested. A failed build or download
+    # fails the tests too; a package that is missing only skips its scenarios.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu2204, family: deb }
+          - { os: ubuntu2404, family: deb }
+          - { os: debian12, family: deb }
+          - { os: alma9, family: rpm }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: tests/e2e/uv.lock
+
+      - name: Free disk space
+        # Packages, images and containers need more than the runner has free.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Prepare host
+        run: |
+          # OpenSearch and the data node need it (checked by the suite).
+          sudo sysctl -w vm.max_map_count=262144
+          docker version
+          docker compose version
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-*-${{ matrix.family }}
+          merge-multiple: true
+          path: packages
+
+      - run: ls -l packages
+
+      - name: Run scenarios
+        env:
+          E2E_OS: ${{ matrix.os }}
+        run: uv run --project tests/e2e pytest tests/e2e -v -rsx --os "$E2E_OS" --pkg-dir packages
+
+      - name: Upload logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-${{ matrix.os }}
+          path: tests/e2e/artifacts
+          retention-days: 14
