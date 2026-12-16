@@ -46,7 +46,7 @@ concurrency:
 jobs:
   lint:
     name: Lint and type check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -66,7 +66,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.package }} (${{ matrix.target }})
-    runs-on: ubuntu-24.04
+    runs-on: runs-on=${{ github.run_id }}-build/runner=ubuntu-2-core
     timeout-minutes: 60
 
     permissions:
@@ -132,7 +132,7 @@ jobs:
   snapshot:
     name: Download snapshot packages
     if: ${{ inputs.packages == 'snapshot' }}
-    runs-on: ubuntu-24.04
+    runs-on: runs-on=${{ github.run_id }}-build/runner=ubuntu-2-core
     timeout-minutes: 30
 
     steps:
@@ -179,7 +179,7 @@ jobs:
     # snapshot is skipped unless requested. A failed build or download
     # fails the tests too; a package that is missing only skips its scenarios.
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
-    runs-on: ubuntu-24.04
+    runs-on: runs-on=${{ github.run_id }}-build/runner=ubuntu-4-core-on-demand
     timeout-minutes: 180
 
     strategy:
