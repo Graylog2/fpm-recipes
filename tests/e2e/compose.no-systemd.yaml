@@ -1,0 +1,13 @@
+# Override of compose.yaml for cells without systemd as PID 1 (N1). See
+# README.md.
+#
+# The "graylog" host keeps its systemd image, so systemctl is present, but
+# runs "sleep infinity" under Docker's init instead of systemd. Package
+# installs in image builds (Dockerfile, Packer/mkosi chroots) see the same.
+
+services:
+  graylog:
+    command: [sleep, infinity]
+    init: true
+    stop_signal: SIGTERM
+    stop_grace_period: 5s

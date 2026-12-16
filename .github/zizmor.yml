@@ -1,0 +1,7 @@
+# zizmor (https://docs.zizmor.sh) configuration.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # Actions are referenced by major tag on purpose, not commit SHA.
+        "*": ref-pin
